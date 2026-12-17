@@ -16,6 +16,10 @@ jest.mock('../contexts/SettingsContext', () => ({ useSettings: () => ({
   fontSize: { valueSize: 16, agenceSize: 20, qrSize: 220 }, fontStyle: { valueWeight: 'bold' },
   fontFamily: 'sans-serif', showQr: true, valueSpacing: 0, boxPrefix: 'N° Chrono',
   fieldRange: { enabled: false, from: '', to: '' },
+  // Contenu du QR : détail de chaque dossier, sans regroupement.
+  qrStatistics: { contentShowHeader: true, contentGroupField: '__aucun__', contentShowSummary: false,
+    contentDetailEnabled: true, contentDetailFields: ['N° dossier', 'Nature', 'Date de production'],
+    contentDetailSeparator: ' | ', contentMergeDuplicates: false, hiddenColumns: [] },
 }) }));
 
 const label = {
@@ -74,7 +78,7 @@ test('label QR uses stored size, visibility and corrected dossier values', async
     visibleFields={['N° Boîte', 'Nature']} size="md" boxNumber="161" />);
   await renderCard({ ...label, qrSize: 180 });
   expect(container.querySelector('[data-testid=qr]').getAttribute('width')).toBe('180');
-  expect(container.querySelector('[data-testid=qr]').getAttribute('data-value')).toContain('002 | Prêt | 11/09/2021');
+  expect(container.querySelector('[data-testid=qr]').getAttribute('data-value')).toContain('N° dossier : 002 | Nature : Prêt | Date de production : 11/09/2021');
   await renderCard({ ...label, qrEnabled: false });
   expect(container.querySelector('[data-testid=qr]')).toBeNull();
   await renderCard({ ...label, rows: label.rows.map(row => ({ ...row, Nature: 'Corrigée' })) });
@@ -87,12 +91,13 @@ test('label QR uses stored size, visibility and corrected dossier values', async
 
 
 test('chrono receives the chosen prefix; series numbers remain ordinary values', async () => {
-  const record = { numero_boite: '306800', 'N° chrono': '79', 'N° début de série': '306800', 'N° fin de série': '307199' };
+  const record = { numero_boite: '306800', 'N° chrono': '79', 'N° début de série': '306800', 'N° fin de série': '307199',
+    __sourceRows: JSON.stringify([{ 'N° chrono': '79', 'N° début de série': '306800', 'N° fin de série': '307199' }]) };
   const fields = ['N° début de série', 'N° fin de série', 'N° chrono', 'numero_boite'];
   await render(<LabelCard record={record} allFields={fields} visibleFields={fields} size="md" boxNumber="306800" boxField="numero_boite" />);
   expect(container.textContent).toContain('N° Chrono 79');
   expect(container.textContent.match(/N° Chrono/g)).toHaveLength(1);
   expect(container.textContent).not.toContain('N° Chrono 306800');
   expect(container.textContent).toContain('307199');
-  expect(container.querySelector('[data-testid=qr]').getAttribute('data-value')).toContain('N° Boîte : 79');
+  expect(container.querySelector('[data-testid=qr]').getAttribute('data-value')).toContain('BOÎTE : 79');
 });

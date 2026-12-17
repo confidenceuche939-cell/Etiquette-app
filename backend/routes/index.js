@@ -26,5 +26,6 @@ router.use("/meta-field-values", requireAuth, metaFieldValueRoutes);
 //router.use("/print", requireAuth, printRoutes);
 router.use("/search", requireAuth, searchRoutes); // ✅ NOUVEAU
 router.use("/stats", requireAuth, require("./statsRoutes"));
+router.use("/modele-etiquette-defaut", requireAuth, require("./modeleDefautRoutes"));
 
 module.exports = router;

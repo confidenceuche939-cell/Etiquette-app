@@ -1,4 +1,5 @@
 import { api } from './api';
+import type { StoredLabel } from './labelService';
 
 export type StatutPret = 'en_cours' | 'solde';
 
@@ -9,6 +10,7 @@ export const STATUTS_PRET: Array<{ value: StatutPret; label: string }> = [
 
 export interface Dossier {
   id: number;
+  label_id?: number;
   agence_id: number;
   type_document_id: number;
   numero_boite: string;
@@ -54,6 +56,7 @@ export const searchDossiers = async (params: {
   agence_id: number;
   type_document_id?: number;
   numero_boite?: string;
+  annee?: string; // AAAA ou « none » (boîtes sans année)
   q?: string;
   limit?: number;
   offset?: number;
@@ -161,3 +164,37 @@ export const getJournal = async (params: {
   offset?: number;
 }): Promise<DossierPage<JournalEntry>> =>
   (await api.get('/labels/dossiers/journal', { params })).data.data;
+
+// ─── Années, nouvelles boîtes, ajout et modification de dossiers ───────────
+
+export interface AnneeInfo {
+  annee: string; // « » = boîtes sans année
+  boites: number;
+  dossiers: number;
+}
+
+// Années d'une boîte : celles de son champ « année », à défaut celles de son numéro (ex. 006/2024).
+export const anneesDe = (annee: string | null | undefined, numero: string | null | undefined): string[] => {
+  const re = /(?:19|20)\d{2}/g;
+  const fromYear = Array.from(new Set(String(annee ?? '').match(re) || []));
+  return fromYear.length ? fromYear : Array.from(new Set(String(numero ?? '').match(re) || []));
+};
+
+export const getAnnees = async (params: { agence_id: number; type_document_id?: number }): Promise<AnneeInfo[]> =>
+  (await api.get('/labels/dossiers/annees', { params })).data.data;
+
+export const getProchainNumero = async (params: { agence_id: number; type_document_id: number; annee: string }): Promise<string> =>
+  (await api.get('/labels/prochain-numero', { params })).data.data.numero_boite;
+
+export const createBoite = async (body: { agence_id: number; type_document_id: number; annee: string; numero_boite?: string }): Promise<StoredLabel> =>
+  (await api.post('/labels/boites', body)).data.data;
+
+export type DossierRow = Record<string, string | number | null>;
+
+export const addDossier = async (labelId: number, row: DossierRow): Promise<Dossier> =>
+  (await api.post(`/labels/${labelId}/dossiers`, { row })).data.data;
+
+export const updateDossier = async (
+  id: number,
+  body: { data?: DossierRow; statut_pret?: StatutPret | null; date_cloture?: string | null },
+): Promise<Dossier> => (await api.put(`/labels/dossiers/${id}`, body)).data.data;

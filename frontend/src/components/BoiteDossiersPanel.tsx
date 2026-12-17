@@ -6,6 +6,9 @@ interface Props {
   agenceId: number;
   typeId: number;
   numeroBoite: string;
+  refreshKey?: number;
+  onAdd?: () => void;
+  onEdit?: (dossier: Dossier) => void;
 }
 
 const FIXED: Array<{ key: string; label: string }> = [
@@ -32,7 +35,7 @@ const valueOf = (dossier: Dossier, key: string): string => {
 };
 
 // Contenu d'une boîte : un dossier par ligne, avec choix des colonnes à afficher.
-export default function BoiteDossiersPanel({ agenceId, typeId, numeroBoite }: Props) {
+export default function BoiteDossiersPanel({ agenceId, typeId, numeroBoite, refreshKey = 0, onAdd, onEdit }: Props) {
   const [items, setItems] = useState<Dossier[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -49,7 +52,7 @@ export default function BoiteDossiersPanel({ agenceId, typeId, numeroBoite }: Pr
       .catch(() => { if (!annule) setError('Impossible de charger les dossiers de cette boîte.'); })
       .finally(() => { if (!annule) setLoading(false); });
     return () => { annule = true; };
-  }, [agenceId, typeId, numeroBoite]);
+  }, [agenceId, typeId, numeroBoite, refreshKey]);
 
   // Champs définis pour ce type (écran « Types » > Champs) : ils donnent les colonnes par défaut.
   useEffect(() => {
@@ -97,8 +100,16 @@ export default function BoiteDossiersPanel({ agenceId, typeId, numeroBoite }: Pr
 
   if (loading) return <p className="p-3 text-sm font-mono text-muted animate-pulse">⏳ Chargement des dossiers…</p>;
   if (error) return <p className="p-3 text-sm font-mono text-red-600">{error}</p>;
+  const addButton = onAdd && (
+    <button type="button" onClick={onAdd} className="ui-button ui-button-sm ui-button-primary">➕ Ajouter un dossier dans cette boîte</button>
+  );
   if (!items.length) {
-    return <p className="p-3 text-sm font-mono text-amber-700">Aucun dossier enregistré pour la boîte {numeroBoite}. Importez ou réimportez son fichier Excel.</p>;
+    return (
+      <div className="p-3 space-y-3 border-t border-border">
+        <p className="text-sm font-mono text-amber-700">La boîte {numeroBoite} est vide. Ajoutez-y un dossier, ou importez son fichier Excel.</p>
+        {addButton}
+      </div>
+    );
   }
 
   return (
@@ -119,17 +130,21 @@ export default function BoiteDossiersPanel({ agenceId, typeId, numeroBoite }: Pr
           </button>
         )}
       </details>
-      <p className="text-sm font-mono text-muted">
-        Boîte {numeroBoite} · {total} dossier{total > 1 ? 's' : ''}{total > items.length ? ` (les ${items.length} premiers affichés)` : ''}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-mono text-muted">
+          Boîte {numeroBoite} · {total} dossier{total > 1 ? 's' : ''}{total > items.length ? ` (les ${items.length} premiers affichés)` : ''}
+        </p>
+        {addButton}
+      </div>
       <div className="max-w-full overflow-x-auto border rounded">
         <table className="min-w-full w-max text-sm font-mono border-collapse">
           <thead className="bg-gray-100">
-            <tr>{columns.map(col => <th key={col.key} className="text-left px-3 py-2 border-b border-r border-dotted whitespace-nowrap">{col.label}</th>)}</tr>
+            <tr>{onEdit && <th className="px-3 py-2 border-b border-r border-dotted"></th>}{columns.map(col => <th key={col.key} className="text-left px-3 py-2 border-b border-r border-dotted whitespace-nowrap">{col.label}</th>)}</tr>
           </thead>
           <tbody>
             {items.map(d => (
               <tr key={d.id} className="odd:bg-white even:bg-gray-50">
+                {onEdit && <td className="align-top px-3 py-2 border-b border-r border-dotted"><button type="button" onClick={() => onEdit(d)} className="text-blue-600 text-xs hover:underline whitespace-nowrap">✏️ Modifier</button></td>}
                 {columns.map(col => <td key={col.key} className="align-top px-3 py-2 border-b border-r border-dotted whitespace-pre">{valueOf(d, col.key) || '—'}</td>)}
               </tr>
             ))}

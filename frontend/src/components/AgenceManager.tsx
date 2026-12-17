@@ -24,8 +24,9 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [agenceToDelete, setAgenceToDelete] = useState<Agence | null>(null);
   const [editingAgence, setEditingAgence] = useState<Agence | null>(null);
-  const [formData, setFormData] = useState<{ nom: string; code: string; categorie: CategorieService }>({
+  const [formData, setFormData] = useState<{ nom: string; libelle: string; code: string; categorie: CategorieService }>({
     nom: "",
+    libelle: "",
     code: "",
     categorie: "agence",
   });
@@ -46,7 +47,7 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
   const visibles = useMemo(() => {
     const q = norm(recherche.trim());
     return agences
-      .filter((a) => categorieDe(a) === categorieActive && (!q || norm(a.nom).includes(q)))
+      .filter((a) => categorieDe(a) === categorieActive && (!q || norm(a.nom).includes(q) || norm(a.libelle || "").includes(q)))
       .sort((a, b) => a.nom.localeCompare(b.nom, "fr"));
   }, [agences, categorieActive, recherche]);
   const nbPages = Math.max(1, Math.ceil(visibles.length / PAR_PAGE));
@@ -124,7 +125,7 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
       // ✅ Si code vide, utiliser le nom comme code
       const code = formData.code.trim() || formData.nom.toUpperCase();
       
-      const agence = await createAgence(formData.nom, code, formData.categorie);
+      const agence = await createAgence(formData.nom, code, formData.categorie, formData.libelle.trim());
       setSuccess(`✅ Service producteur "${agence.nom}" créé avec succès !`);
       await loadAgences();
       closeModal();
@@ -145,6 +146,7 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
       
       const agence = await updateAgence(editingAgence.id, {
         nom: formData.nom,
+        libelle: formData.libelle.trim(),
         code: code,
         categorie: formData.categorie,
       });
@@ -195,6 +197,7 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
       setEditingAgence(agence);
       setFormData({
         nom: agence.nom,
+        libelle: agence.libelle || "",
         code: agence.code || "",
         categorie: agence.categorie || "agence",
       });
@@ -202,6 +205,7 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
       setEditingAgence(null);
       setFormData({
         nom: "",
+        libelle: "",
         code: "",
         categorie: "agence",
       });
@@ -214,7 +218,7 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
   const closeModal = () => {
     setIsModalOpen(false);
     setEditingAgence(null);
-    setFormData({ nom: "", code: "", categorie: "agence" });
+    setFormData({ nom: "", libelle: "", code: "", categorie: "agence" });
     setError("");
   };
 
@@ -364,6 +368,7 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
                 />
               </th>
               <th className="px-4 py-3 text-left text-sm font-semibold text-primary">Nom</th>
+              <th className="px-4 py-3 text-left text-sm font-semibold text-primary">Libellé</th>
               <th className="px-4 py-3 text-left text-sm font-semibold text-primary">Statut</th>
               <th className="px-4 py-3 text-left text-sm font-semibold text-primary">Créée le</th>
               <th className="px-4 py-3 text-left text-sm font-semibold text-primary">Actions</th>
@@ -388,6 +393,7 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
                   />
                 </td>
                 <td className="px-4 py-3 font-medium">{agence.nom}</td>
+                <td className="px-4 py-3 text-primary">{agence.libelle || <span className="text-muted">—</span>}</td>
                 <td className="px-4 py-3">
                   <span
                     className={`px-2.5 py-1 rounded-full text-xs font-mono font-medium ${
@@ -431,7 +437,7 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
             ))}
             {pageItems.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-4 py-12 text-center text-muted">
+                <td colSpan={6} className="px-4 py-12 text-center text-muted">
                   {recherche
                     ? `Aucun résultat pour « ${recherche} »`
                     : `Aucun élément dans la catégorie ${libelleCategorie.toLowerCase()}`}
@@ -500,6 +506,23 @@ const AgenceManager: React.FC<AgenceManagerProps> = ({ onSelect, selectedId }) =
                     className="ui-field"
                     placeholder="NOM DU SERVICE PRODUCTEUR"
                     required
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="agence-libelle" className="block text-sm font-medium text-primary mb-1.5">
+                    Libellé{formData.categorie !== "service" ? " *" : ""}{" "}
+                    <span className="font-normal text-muted">(nom complet affiché)</span>
+                  </label>
+                  <input
+                    id="agence-libelle"
+                    type="text"
+                    value={formData.libelle}
+                    onChange={(e) => setFormData({ ...formData, libelle: e.target.value })}
+                    className="ui-field"
+                    placeholder="Ex : Direction des Opérations"
+                    maxLength={255}
+                    required={formData.categorie !== "service"}
                   />
                 </div>
               </div>

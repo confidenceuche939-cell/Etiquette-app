@@ -105,3 +105,14 @@ export const saveModeleEtiquette = async (typeId: number, config: Record<string,
   const response = await api.put(`/types-document/${typeId}/modele-etiquette`, { config });
   return response.data;
 };
+
+// ─── Paramètres d'étiquette par défaut (tous types confondus) ───
+export const getModeleDefaut = async (): Promise<ModeleEtiquette | null> => {
+  const response = await api.get('/modele-etiquette-defaut');
+  return response.data?.data ?? null;
+};
+
+export const saveModeleDefaut = async (config: Record<string, any>) => {
+  const response = await api.put('/modele-etiquette-defaut', { config });
+  return response.data;
+};

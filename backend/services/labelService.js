@@ -1,6 +1,7 @@
 const { pool } = require('../config/database');
 const { now, elapsed } = require('../utils/performance');
-const { ensureDossierSchema, replaceForLabel } = require('./dossierService');
+const dossiers = require('./dossierService');
+const { ensureDossierSchema, replaceForLabel } = dossiers;
 
 let schemaReady;
 function ensureSchema() {
@@ -202,4 +203,166 @@ async function deleteValues(where, params) {
   } catch (error) { await connection.rollback(); throw error; }
   finally { connection.release(); }
 }
-module.exports = { ensureSchema, summarize, importLabels, listLabels, getLabel, resolveLabel, updateLabel, deleteValues };
+
+// ─── Années, nouvelles boîtes et saisie de dossiers ─────────────────────────
+const YEAR_RE = /(?:19|20)\d{2}/g;
+// Années d'une boîte : celles de son champ « année », à défaut celles de son numéro (ex. 006/2024).
+const yearsOf = (annee, numero) => {
+  const fromYear = [...new Set(String(annee ?? '').match(YEAR_RE) || [])];
+  return fromYear.length ? fromYear : [...new Set(String(numero ?? '').match(YEAR_RE) || [])];
+};
+
+async function listAnnees(agenceId, typeId) {
+  await ensureSchema();
+  const where = ['l.agence_id = ?'], params = [agenceId];
+  if (typeId) { where.push('l.type_document_id = ?'); params.push(typeId); }
+  const [rows] = await pool.query(`SELECT l.annee, l.numero_boite, COUNT(d.id) AS n FROM archive_labels l
+    LEFT JOIN dossiers d ON d.label_id = l.id WHERE ${where.join(' AND ')} GROUP BY l.id, l.annee, l.numero_boite`, params);
+  const map = new Map();
+  for (const row of rows) {
+    const years = yearsOf(row.annee, row.numero_boite);
+    for (const year of years.length ? years : ['']) {
+      const entry = map.get(year) || { annee: year, boites: 0, dossiers: 0 };
+      entry.boites++; entry.dossiers += Number(row.n);
+      map.set(year, entry);
+    }
+  }
+  return [...map.values()].sort((a, b) => (a.annee === '' ? 1 : b.annee === '' ? -1 : a.annee.localeCompare(b.annee)));
+}
+
+// Numéro suivant dans l'année, au même format que les boîtes existantes (006/2024, 006 2024 ou 6).
+async function nextNumber(db, agenceId, typeId, year) {
+  if (!/^(?:19|20)\d{2}$/.test(String(year))) throw fail('Année invalide (4 chiffres, ex. 2025).');
+  const [rows] = await db.execute('SELECT annee, numero_boite FROM archive_labels WHERE agence_id=? AND type_document_id=?', [agenceId, typeId]);
+  let maxSuffixed = 0, sep = null, anySep = null, width = 3, maxPlain = 0, hasSuffixed = false, hasPlain = false;
+  for (const row of rows) {
+    const number = String(row.numero_boite).trim();
+    const suffixed = number.match(/^(\d+)(\D*?)((?:19|20)\d{2})$/);
+    if (suffixed) {
+      if (anySep === null) anySep = suffixed[2];
+      if (suffixed[3] === year) { hasSuffixed = true; sep = suffixed[2]; maxSuffixed = Math.max(maxSuffixed, Number(suffixed[1])); width = Math.max(width, suffixed[1].length); }
+    } else if (/^\d+$/.test(number) && yearsOf(row.annee, number).includes(year)) {
+      hasPlain = true; maxPlain = Math.max(maxPlain, Number(number)); width = Math.max(width, number.length);
+    }
+  }
+  const pad = value => String(value).padStart(width, '0');
+  if (hasSuffixed || !hasPlain) {
+    const separator = hasSuffixed ? sep : (anySep ?? '/');
+    return `${pad(maxSuffixed + 1)}${separator}${year}`;
+  }
+  return pad(maxPlain + 1);
+}
+
+async function suggestNumber(agenceId, typeId, year) {
+  await ensureSchema();
+  return { numero_boite: await nextNumber(pool, agenceId, typeId, String(year ?? '')) };
+}
+
+// Crée une boîte vide pour une année ; sans numéro fourni, le numéro suivant de l'année est attribué.
+async function createBoite({ agenceId, typeId, annee, numero }) {
+  await ensureSchema();
+  const year = String(annee ?? '').trim();
+  if (!/^(?:19|20)\d{2}$/.test(year)) throw fail('Année invalide (4 chiffres, ex. 2025).');
+  const given = String(numero ?? '').trim();
+  if (given.length > 50) throw fail('Le numéro de boîte doit contenir 50 caractères au maximum.');
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const number = given || await nextNumber(pool, agenceId, typeId, year);
+    try {
+      const [result] = await pool.execute(`INSERT INTO archive_labels (agence_id,type_document_id,numero_boite,annee,box_field,rows_json,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,NOW(),NOW())`, [agenceId, typeId, number, year, 'numero_boite', '[]']);
+      const [saved] = await pool.execute('SELECT * FROM archive_labels WHERE id=?', [result.insertId]);
+      return present(saved[0]);
+    } catch (error) {
+      if (error.code === 'ER_DUP_ENTRY') { if (given) throw fail('Ce numéro de boîte existe déjà pour ce service et ce type.', 409); continue; }
+      if (error.code === 'ER_NO_REFERENCED_ROW_2') throw fail('Service producteur ou type de document introuvable.');
+      throw error;
+    }
+  }
+  throw fail('Impossible d\u2019attribuer un numéro de boîte, réessayez.', 409);
+}
+
+const cleanCell = value => (typeof value === 'string' ? value.trim() : value === undefined ? '' : value);
+const boxKeyOf = (label, keys) => keys.find(key => key === label.box_field) || keys.find(isBox) || label.box_field || 'numero_boite';
+
+// Ajoute un dossier (ou une journée de caisse…) dans une boîte existante.
+async function addDossier(labelId, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail('Dossier invalide.');
+  const row = {};
+  for (const [key, value] of Object.entries(input)) if (!key.startsWith('_')) row[key] = cleanCell(value);
+  if (!Object.values(row).some(value => String(value ?? '').trim() !== '')) throw fail('Renseignez au moins un champ du dossier.');
+  validateRows([row]);
+  await ensureSchema();
+  const connection = await pool.getConnection();
+  let label;
+  try {
+    await connection.beginTransaction();
+    const [found] = await connection.execute('SELECT * FROM archive_labels WHERE id=? FOR UPDATE', [labelId]);
+    if (!found.length) throw fail('Boîte introuvable.', 404);
+    const old = found[0];
+    const rows = JSON.parse(old.rows_json);
+    if (rows.length >= 10000) throw fail('Cette boîte contient déjà le maximum de dossiers (10000).');
+    const keys = [...new Set(rows.flatMap(item => Object.keys(item)))];
+    const boxKey = boxKeyOf(old, keys);
+    const next = Object.fromEntries(keys.map(key => [key, '']));
+    for (const [key, value] of Object.entries(row)) if (key !== boxKey && !isBox(key)) next[key] = value;
+    next[boxKey] = old.numero_boite;
+    rows.push(next);
+    await connection.execute('UPDATE archive_labels SET rows_json=?, revision=revision+1, updated_at=NOW() WHERE id=?', [JSON.stringify(rows), labelId]);
+    await writeValues(connection, { ...old, rows });
+    const [saved] = await connection.execute('SELECT * FROM archive_labels WHERE id=?', [labelId]);
+    label = saved[0];
+    await replaceForLabel(connection, label);
+    await connection.commit();
+    return dossiers.getDossierByPosition(label.id, rows.length);
+  } catch (error) { await connection.rollback(); throw error; }
+  finally { connection.release(); }
+}
+
+// Modifie le contenu d'un dossier et/ou son statut / sa date de clôture.
+async function updateDossier(id, body, actor) {
+  const { data, statut_pret, date_cloture } = body || {};
+  if (data !== undefined && (!data || typeof data !== 'object' || Array.isArray(data))) throw fail('Données du dossier invalides.');
+  if (statut_pret !== undefined && statut_pret !== null && !['en_cours', 'solde'].includes(statut_pret)) throw fail('Statut invalide (attendu : en_cours ou solde).');
+  if (date_cloture && !dossiers.parseDate(date_cloture)) throw fail('Date de clôture invalide (format AAAA-MM-JJ ou JJ/MM/AAAA).');
+  await ensureSchema();
+  let dossierId = id;
+  if (data !== undefined) {
+    const changes = {};
+    for (const [key, value] of Object.entries(data)) if (!key.startsWith('_')) changes[key] = cleanCell(value);
+    validateRows([changes]);
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [targets] = await connection.execute('SELECT label_id, position FROM dossiers WHERE id=?', [id]);
+      const target = targets[0];
+      if (!target) throw fail('Dossier introuvable.', 404);
+      const [found] = await connection.execute('SELECT * FROM archive_labels WHERE id=? FOR UPDATE', [target.label_id]);
+      if (!found.length) throw fail('Boîte introuvable.', 404);
+      const old = found[0];
+      const rows = JSON.parse(old.rows_json);
+      const index = target.position - 1;
+      if (!rows[index]) throw fail('Dossier introuvable.', 404);
+      const allowed = new Set(rows.flatMap(item => Object.keys(item)));
+      if (Object.keys(changes).some(key => !allowed.has(key))) throw fail('La structure des dossiers ne peut pas être modifiée dans ce formulaire.');
+      const next = { ...rows[index] };
+      for (const [key, value] of Object.entries(changes)) if (key !== old.box_field && !isBox(key)) next[key] = value;
+      rows[index] = next;
+      await connection.execute('UPDATE archive_labels SET rows_json=?, revision=revision+1, updated_at=NOW() WHERE id=?', [JSON.stringify(rows), old.id]);
+      await writeValues(connection, { ...old, rows });
+      const [saved] = await connection.execute('SELECT * FROM archive_labels WHERE id=?', [old.id]);
+      await replaceForLabel(connection, saved[0]);
+      await connection.commit();
+      // replaceForLabel recrée les lignes de la boîte : le dossier a changé d'identifiant.
+      dossierId = (await dossiers.getDossierByPosition(old.id, target.position)).id;
+    } catch (error) { await connection.rollback(); throw error; }
+    finally { connection.release(); }
+  }
+  if (statut_pret !== undefined || date_cloture !== undefined) {
+    const update = {};
+    if (statut_pret !== undefined) update.statut_pret = statut_pret;
+    if (date_cloture !== undefined) update.date_cloture = date_cloture;
+    await dossiers.updateConservation(dossierId, update, actor);
+  }
+  return dossiers.getDossier(dossierId);
+}
+module.exports = { listAnnees, suggestNumber, createBoite, addDossier, updateDossier, ensureSchema, summarize, importLabels, listLabels, getLabel, resolveLabel, updateLabel, deleteValues };

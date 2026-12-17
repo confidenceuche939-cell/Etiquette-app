@@ -7,26 +7,37 @@ import { getModeleEtiquette, saveModeleEtiquette } from '../services/typeDocumen
 // non administrateurs ne peuvent pas le modifier (panneau verrouillé).
 export function useModeleEtiquette(typeId: number | null, active: boolean) {
   const { user } = useAuth();
-  const { getModele, applyModele } = useSettings();
+  const { getModele, applyModele, loadDefaults, applyDefaults } = useSettings();
   const isAdmin = user?.role === 'admin';
   const [existe, setExiste] = useState(false);
   const [message, setMessage] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // À chaque nouvelle génération (type choisi, fenêtre ouverte, nouvel import) :
+  // 1. réglages d'usine + paramètres par défaut, 2. modèle du type s'il existe.
+  // L'utilisateur peut ensuite modifier les réglages pour cette génération.
+  const [generation, setGeneration] = useState(0);
+  const nouvelleGeneration = useCallback(() => setGeneration((value) => value + 1), []);
+
   useEffect(() => {
     setExiste(false);
     setMessage('');
-    if (!active || !typeId) return;
+    if (!active) return;
     let annule = false;
-    getModeleEtiquette(typeId)
-      .then((modele) => {
-        if (annule || !modele) return;
+    (async () => {
+      const [defaults, modele] = await Promise.all([
+        loadDefaults(),
+        typeId ? getModeleEtiquette(typeId).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (annule) return;
+      applyDefaults(defaults);
+      if (modele) {
         applyModele(modele.config);
         setExiste(true);
-      })
-      .catch(() => { /* pas de modèle lisible : réglages par défaut */ });
+      }
+    })();
     return () => { annule = true; };
-  }, [typeId, active]);
+  }, [typeId, active, generation]);
 
   const enregistrer = useCallback(async () => {
     if (!typeId) return;
@@ -43,5 +54,5 @@ export function useModeleEtiquette(typeId: number | null, active: boolean) {
     }
   }, [typeId, getModele]);
 
-  return { locked: !isAdmin, isAdmin, existe, message, saving, enregistrer };
+  return { locked: !isAdmin, isAdmin, existe, message, saving, enregistrer, nouvelleGeneration };
 }

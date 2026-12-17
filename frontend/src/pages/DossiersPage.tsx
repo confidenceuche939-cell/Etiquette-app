@@ -3,14 +3,15 @@ import { Agence, CATEGORIES_SERVICE, getAllAgences } from "../services/agenceSer
 import BoiteDossiersPanel from "../components/BoiteDossiersPanel";
 import ServiceSelect from "../components/ServiceSelect";
 import { StoredLabel, listLabels } from "../services/labelService";
+import { DossierEditModal, DossierFormModal, NouvelleBoiteModal } from "../components/DossierForms";
 import ConservationImport from "../components/ConservationImport";
 import ControleDossiers from "../components/ControleDossiers";
 import JournalDossiers from "../components/JournalDossiers";
 import { useAuth } from "../contexts/AuthContext";
 import { TypeDocument, getTypesByAgence } from "../services/typeDocumentService";
 import {
-  ConservationPage, Dossier, DossierASortir, STATUTS_PRET, StatutPret,
-  getDossiersASortir, searchDossiers, updateConservation,
+  AnneeInfo, ConservationPage, Dossier, DossierASortir, STATUTS_PRET, StatutPret,
+  anneesDe, getAnnees, getDossiersASortir, searchDossiers,
 } from "../services/dossierService";
 
 const PAGE_SIZE = 50;
@@ -44,61 +45,6 @@ const Pager: React.FC<{ total: number; offset: number; onChange: (offset: number
   );
 };
 
-// Fiche d'un dossier : tout son contenu + saisie du statut / de la date de clôture.
-const DossierModal: React.FC<{ dossier: Dossier; onClose: () => void; onSaved: (dossier: Dossier) => void }> = ({ dossier, onClose, onSaved }) => {
-  const [statut, setStatut] = useState<string>(dossier.statut_pret ?? "");
-  const [cloture, setCloture] = useState(dossier.date_cloture ?? "");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault(); setSaving(true); setError("");
-    try {
-      const saved = await updateConservation(dossier.id, { statut_pret: (statut || null) as StatutPret | null, date_cloture: cloture || null });
-      onSaved({ ...dossier, statut_pret: saved.statut_pret, date_cloture: saved.date_cloture });
-    } catch (err: any) { setError(apiError(err, "Impossible d'enregistrer.")); }
-    finally { setSaving(false); }
-  };
-
-  const fields = Object.entries(dossier.data).filter(([key]) => !key.startsWith("_"));
-  return (
-    <div className="ui-modal-overlay" onClick={onClose}>
-      <form onSubmit={submit} onClick={(event) => event.stopPropagation()} className="ui-modal-panel max-w-2xl space-y-4">
-        <div className="ui-modal-header">
-          <h2 className="ui-modal-title">Dossier {dossier.reference_dossier ?? `n° ${dossier.position}`} — boîte {dossier.numero_boite}</h2>
-          <button type="button" onClick={onClose} className="ui-icon-button text-xl" aria-label="Fermer">✕</button>
-        </div>
-        <div className="max-h-64 overflow-y-auto border border-border rounded">
-          <table className="w-full text-sm"><tbody>
-            {fields.map(([key, value]) => (
-              <tr key={key} className="border-b border-border last:border-0">
-                <th className="px-3 py-2 text-left font-mono text-xs text-muted align-top w-2/5">{key}</th>
-                <td className="px-3 py-2 break-words">{String(value ?? "") || "—"}</td>
-              </tr>
-            ))}
-          </tbody></table>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-primary mb-1.5">Statut du prêt</label>
-            <select value={statut} onChange={(e) => setStatut(e.target.value)} className="ui-field">
-              <option value="">Non renseigné</option>
-              {STATUTS_PRET.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-primary mb-1.5">Date de clôture du crédit</label>
-            <input type="date" value={cloture} onChange={(e) => setCloture(e.target.value)} className="ui-field" />
-          </div>
-        </div>
-        <p className="font-mono text-xs text-muted">Renseigner une date de clôture marque le prêt comme soldé s'il n'a pas de statut. La durée de conservation court à partir de cette date.</p>
-        {error && <p className="text-red-600 text-xs font-mono">⚠ {error}</p>}
-        <button disabled={saving} className="ui-button ui-button-primary ui-button-block ui-button-lg">{saving ? "Enregistrement…" : "Enregistrer"}</button>
-      </form>
-    </div>
-  );
-};
-
 const DossiersPage: React.FC = () => {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
@@ -117,6 +63,11 @@ const DossiersPage: React.FC = () => {
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState<{ total: number; items: Dossier[] }>({ total: 0, items: [] });
   const [selected, setSelected] = useState<Dossier | null>(null);
+  const [annees, setAnnees] = useState<AnneeInfo[]>([]);
+  const [anneeVue, setAnneeVue] = useState(""); // "" = toutes, "2025", ou "none" (sans année)
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [formDossier, setFormDossier] = useState<{ boite: StoredLabel | null } | null>(null);
+  const [nouvelleBoite, setNouvelleBoite] = useState(false);
 
   const [annee, setAnnee] = useState(new Date().getFullYear());
   const [sortir, setSortir] = useState<ConservationPage | null>(null);
@@ -132,14 +83,26 @@ const DossiersPage: React.FC = () => {
     getAllAgences(true).then((response) => setAgences(response.data)).catch((err) => setError(apiError(err, "Impossible de charger les services producteurs.")));
   }, []);
 
-  // Vue « par boîte » : les boîtes du service choisi (et du type choisi).
+  // Vue « par boîte » (et formulaire d'ajout) : les boîtes du service choisi.
+  const besoinBoites = vue === "boites" || formDossier !== null;
+  useEffect(() => { setBoiteOuverte(null); setBoitesVisibles(100); }, [agenceId]);
   useEffect(() => {
-    setBoiteOuverte(null); setBoitesVisibles(100);
-    if (vue !== "boites" || !agenceId) { setBoites([]); return; }
+    if (!besoinBoites || !agenceId) { setBoites([]); return; }
     let annule = false;
     listLabels(Number(agenceId)).then((labels) => { if (!annule) setBoites(labels); }).catch(() => { if (!annule) setBoites([]); });
     return () => { annule = true; };
-  }, [vue, agenceId]);
+  }, [besoinBoites, agenceId, refreshKey]);
+
+  // Années disponibles (avec le nombre de boîtes et de dossiers) pour le service / type choisi.
+  useEffect(() => { setAnneeVue(""); }, [agenceId]);
+  useEffect(() => {
+    if (!agenceId) { setAnnees([]); return; }
+    let annule = false;
+    getAnnees({ agence_id: Number(agenceId), type_document_id: typeId ? Number(typeId) : undefined })
+      .then((list) => { if (!annule) setAnnees(list); })
+      .catch(() => { if (!annule) setAnnees([]); });
+    return () => { annule = true; };
+  }, [agenceId, typeId, refreshKey]);
 
   useEffect(() => {
     setTypeId(""); setTypes([]);
@@ -148,7 +111,7 @@ const DossiersPage: React.FC = () => {
   }, [agenceId]);
 
   useEffect(() => { const timer = setTimeout(() => setDebounced(query.trim()), 350); return () => clearTimeout(timer); }, [query]);
-  useEffect(() => { setOffset(0); }, [agenceId, typeId, debounced]);
+  useEffect(() => { setOffset(0); }, [agenceId, typeId, debounced, anneeVue]);
   useEffect(() => { setSortirOffset(0); }, [agenceId, typeId, annee]);
 
   const load = useCallback(async () => {
@@ -159,7 +122,7 @@ const DossiersPage: React.FC = () => {
       if (tab === "recherche") {
         if (!agenceId) { setResult({ total: 0, items: [] }); return; }
         setLoading(true);
-        const data = await searchDossiers({ agence_id: Number(agenceId), type_document_id: typeId ? Number(typeId) : undefined, q: debounced || undefined, limit: PAGE_SIZE, offset });
+        const data = await searchDossiers({ agence_id: Number(agenceId), type_document_id: typeId ? Number(typeId) : undefined, annee: anneeVue || undefined, q: debounced || undefined, limit: PAGE_SIZE, offset });
         if (current === requestId.current) setResult(data);
       } else {
         setLoading(true);
@@ -171,7 +134,7 @@ const DossiersPage: React.FC = () => {
     } finally {
       if (current === requestId.current) setLoading(false);
     }
-  }, [tab, agenceId, typeId, debounced, offset, annee, sortirOffset]);
+  }, [tab, agenceId, typeId, debounced, offset, annee, sortirOffset, anneeVue, refreshKey]);
   useEffect(() => { load(); }, [load]);
 
   const exportCsv = async () => {
@@ -195,9 +158,24 @@ const DossiersPage: React.FC = () => {
     finally { setExporting(false); }
   };
 
-  const onSaved = (dossier: Dossier) => {
-    setResult((current) => ({ ...current, items: current.items.map((item) => (item.id === dossier.id ? { ...item, statut_pret: dossier.statut_pret, date_cloture: dossier.date_cloture } : item)) }));
-    setSelected(null); setMessage("✅ Dossier mis à jour.");
+  const refresh = () => setRefreshKey((n) => n + 1);
+  const onSaved = (_dossier: Dossier) => {
+    setSelected(null); refresh(); setMessage("✅ Dossier mis à jour.");
+  };
+  const onBoiteCreee = (label: StoredLabel) => {
+    setNouvelleBoite(false);
+    setTypeId(String(label.type_document_id));
+    setAnneeVue(anneesDe(label.annee, label.numero_boite)[0] || "");
+    setVue("boites");
+    setBoiteOuverte(`${label.type_document_id}-${label.numero_boite}`);
+    refresh(); setMessage(`✅ Boîte ${label.numero_boite} créée. Ajoutez-y maintenant ses dossiers.`);
+  };
+  const onDossierAjoute = (info: { labelId: number; typeId: number; numero: string; annee: string }) => {
+    setFormDossier(null);
+    setTypeId(String(info.typeId));
+    setVue("boites");
+    setBoiteOuverte(`${info.typeId}-${info.numero}`);
+    refresh(); setMessage(`✅ Dossier ajouté à la boîte ${info.numero}.`);
   };
 
   const years = Array.from({ length: 12 }, (_, index) => new Date().getFullYear() - 2 + index);
@@ -272,13 +250,63 @@ const DossiersPage: React.FC = () => {
         {tab === "recherche" ? (
           !agenceId ? <div className="py-12 text-center font-mono text-muted">Choisissez une catégorie puis un service producteur pour afficher ses dossiers.</div>
           : <>
-          <div className="flex gap-2 mb-4">
+          <div className="flex flex-wrap items-center gap-2 mb-4">
+            <span className="font-mono text-xs text-muted mr-1">Année :</span>
+            <button type="button" onClick={() => setAnneeVue("")} className={`ui-button ui-button-sm ${anneeVue === "" ? "ui-button-primary" : "ui-button-secondary"}`}>Toutes</button>
+            {(() => {
+              // Les années récentes restent en boutons ; les plus anciennes passent dans une liste déroulante.
+              const RECENTES = 4;
+              const datees = annees.filter((item) => item.annee);
+              const sansAnnee = annees.find((item) => !item.annee);
+              const recentes = datees.slice(-RECENTES);
+              const anciennes = datees.slice(0, Math.max(datees.length - RECENTES, 0));
+              const ancienneChoisie = anciennes.some((item) => item.annee === anneeVue);
+              const resume = (item: AnneeInfo) => `${item.boites} boîte${item.boites > 1 ? "s" : ""} · ${item.dossiers} dossier${item.dossiers > 1 ? "s" : ""}`;
+              const bouton = (item: AnneeInfo) => {
+                const valeur = item.annee || "none";
+                return (
+                  <button key={valeur} type="button" onClick={() => setAnneeVue(valeur)} title={resume(item)} className={`ui-button ui-button-sm ${anneeVue === valeur ? "ui-button-primary" : "ui-button-secondary"}`}>
+                    {item.annee || "Sans année"} <span className="opacity-70 font-normal">({item.boites})</span>
+                  </button>
+                );
+              };
+              return (
+                <>
+                  {anciennes.length > 0 && (
+                    <select
+                      value={ancienneChoisie ? anneeVue : ""}
+                      onChange={(e) => e.target.value && setAnneeVue(e.target.value)}
+                      style={{ width: "auto" }}
+                      className={`ui-field ${ancienneChoisie ? "font-bold" : ""}`}
+                      aria-label="Années précédentes"
+                    >
+                      <option value="">Années précédentes ({anciennes.length})…</option>
+                      {[...anciennes].reverse().map((item) => <option key={item.annee} value={item.annee}>{item.annee} — {resume(item)}</option>)}
+                    </select>
+                  )}
+                  {recentes.map(bouton)}
+                  {sansAnnee && bouton(sansAnnee)}
+                </>
+              );
+            })()}
+            {!annees.length && <span className="font-mono text-xs text-muted">Aucune année pour ce service.</span>}
+          </div>
+          <div className="flex flex-wrap gap-2 mb-4">
             <button type="button" onClick={() => setVue("dossiers")} className={`ui-button ui-button-sm ${vue === "dossiers" ? "ui-button-primary" : "ui-button-secondary"}`}>Voir les dossiers</button>
             <button type="button" onClick={() => setVue("boites")} className={`ui-button ui-button-sm ${vue === "boites" ? "ui-button-primary" : "ui-button-secondary"}`}>Voir les boîtes</button>
+            <span className="ml-auto flex gap-2">
+              <button type="button" onClick={() => setNouvelleBoite(true)} className="ui-button ui-button-sm ui-button-secondary">➕ Nouvelle boîte</button>
+              <button type="button" onClick={() => setFormDossier({ boite: null })} className="ui-button ui-button-sm ui-button-primary">➕ Nouveau dossier</button>
+            </span>
           </div>
           {vue === "boites" ? (() => {
             const filtrees = boites
               .filter((b) => !typeId || String(b.type_document_id) === typeId)
+              .filter((b) => {
+                if (!anneeVue) return true;
+                const years = anneesDe(b.annee, b.numero_boite);
+                return anneeVue === "none" ? years.length === 0 : years.includes(anneeVue);
+              })
               .filter((b) => !debounced || String(b.numero_boite).toLowerCase().includes(debounced.toLowerCase()))
               .sort((a, b) => String(a.numero_boite).localeCompare(String(b.numero_boite), "fr", { numeric: true }));
             return !filtrees.length ? <div className="py-12 text-center font-mono text-muted">Aucune boîte trouvée.</div> : (
@@ -290,10 +318,10 @@ const DossiersPage: React.FC = () => {
                   return (
                     <div key={cle} className="border border-border rounded bg-white">
                       <div className="flex items-center justify-between px-4 py-3">
-                        <span className="font-mono font-bold text-primary">📦 {b.numero_boite}<span className="ml-3 text-muted font-normal">{b.rows?.length ?? 0} dossier{(b.rows?.length ?? 0) > 1 ? "s" : ""}</span></span>
+                        <span className="font-mono font-bold text-primary">📦 {b.numero_boite}<span className="ml-3 text-muted font-normal">{b.rows?.length ?? 0} dossier{(b.rows?.length ?? 0) > 1 ? "s" : ""}</span>{anneesDe(b.annee, b.numero_boite)[0] && <span className="ml-3 text-muted font-normal">{anneesDe(b.annee, b.numero_boite)[0]}</span>}</span>
                         <button type="button" onClick={() => setBoiteOuverte(ouverte ? null : cle)} className="ui-button ui-button-sm ui-button-secondary">{ouverte ? "Fermer la boîte" : "📂 Ouvrir la boîte"}</button>
                       </div>
-                      {ouverte && <BoiteDossiersPanel agenceId={Number(agenceId)} typeId={b.type_document_id} numeroBoite={String(b.numero_boite)} />}
+                      {ouverte && <BoiteDossiersPanel agenceId={Number(agenceId)} typeId={b.type_document_id} numeroBoite={String(b.numero_boite)} refreshKey={refreshKey} onAdd={() => setFormDossier({ boite: b })} onEdit={setSelected} />}
                     </div>
                   );
                 })}
@@ -343,7 +371,9 @@ const DossiersPage: React.FC = () => {
         </>}
       </div>
 
-      {selected && <DossierModal dossier={selected} onClose={() => setSelected(null)} onSaved={onSaved} />}
+      {selected && <DossierEditModal dossier={selected} onClose={() => setSelected(null)} onSaved={onSaved} />}
+      {nouvelleBoite && agenceId && <NouvelleBoiteModal agenceId={Number(agenceId)} types={types} defaultTypeId={typeId} defaultAnnee={anneeVue} onClose={() => setNouvelleBoite(false)} onCreated={onBoiteCreee} />}
+      {formDossier && agenceId && <DossierFormModal agenceId={Number(agenceId)} types={types} boites={boites} defaultTypeId={typeId} defaultBoite={formDossier.boite} defaultAnnee={anneeVue} onClose={() => setFormDossier(null)} onSaved={onDossierAjoute} />}
     </div>
   );
 };

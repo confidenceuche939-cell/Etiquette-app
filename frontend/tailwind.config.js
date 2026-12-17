@@ -6,6 +6,7 @@ module.exports = {
       fontFamily: {
         mono: ["var(--font-family-mono)"],
         sans: ["var(--font-family-sans)"],
+        display: ["var(--font-family-display)"],
       },
       colors: {
         primary: "rgb(var(--color-primary) / <alpha-value>)",

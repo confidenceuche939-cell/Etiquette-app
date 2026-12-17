@@ -1,3 +1,4 @@
+import DefaultSettingsBox from './DefaultSettingsBox';
 import QrStatisticsPanel from './QrStatisticsPanel';
 import { LabelRecord } from '../types';
 import React, { useState } from "react";
@@ -62,6 +63,7 @@ const SettingsPanel: React.FC<Props> = ({
     valueSpacing, setValueSpacing,
     qrSpacing, setQrSpacing,
     boxPrefix, setBoxPrefix,
+    clientListLayout, setClientListLayout,
     fieldRange, setFieldRange,
     cols,
     size,
@@ -302,6 +304,8 @@ const SettingsPanel: React.FC<Props> = ({
         </div>
       </div>
 
+      {!locked && <DefaultSettingsBox />}
+
       <fieldset disabled={locked} style={{ display: 'contents' }} onDragStartCapture={locked ? (e) => e.preventDefault() : undefined}>
       <div>
         <div
@@ -508,13 +512,15 @@ const SettingsPanel: React.FC<Props> = ({
 
         <div className="mb-3">
           <div className="flex justify-between font-mono text-xs text-muted">
-            <label>Label</label>
+            <label htmlFor="label-size">Libellés (Type de document, Nom Client…)</label>
             <span>{fontSize.labelSize}px</span>
           </div>
           <input
             type="range"
+            id="label-size"
+            aria-label="Taille des libellés"
             min="8"
-            max="24"
+            max="32"
             value={fontSize.labelSize}
             onChange={(e) =>
               setFontSize({ ...fontSize, labelSize: parseInt(e.target.value) })
@@ -538,6 +544,25 @@ const SettingsPanel: React.FC<Props> = ({
             }
             className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-accent"
           />
+        </div>
+
+        <div className="mb-3">
+          <label htmlFor="client-list-layout" className="block font-mono text-xs text-muted">
+            Affichage des noms clients
+          </label>
+          <select
+            id="client-list-layout"
+            value={clientListLayout}
+            onChange={(e) => setClientListLayout(e.target.value as 'inline' | 'lines')}
+            className="ui-field mt-1 w-full"
+          >
+            <option value="inline">À la suite, chaque nom encadré</option>
+            <option value="lines">Un nom par ligne</option>
+          </select>
+          <p className="text-xs text-muted mt-1">
+            La taille des noms suit le curseur « Valeur » et se réduit
+            automatiquement si la liste est trop longue.
+          </p>
         </div>
 
         <div className="mb-3">

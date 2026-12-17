@@ -7,9 +7,35 @@ const normalizeCategorie = (value) => {
   return CATEGORIES.includes(categorie) ? categorie : null;
 };
 
+// Le libellé est obligatoire pour les agences et les directions.
+const LIBELLE_OBLIGATOIRE = ["agence", "direction"];
+const cleanLibelle = (value) => String(value ?? "").trim().substring(0, 255);
+
+// Ajoute la colonne « libelle » si elle manque (équivalent du script addLibelleServiceProducteur.js).
+let libelleColumnReady = null;
+const ensureLibelleColumn = () => {
+  if (!libelleColumnReady) {
+    libelleColumnReady = (async () => {
+      const [columns] = await pool.query(
+        `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'agences' AND COLUMN_NAME = 'libelle'`,
+      );
+      if (!columns.length) {
+        await pool.query("ALTER TABLE agences ADD COLUMN libelle VARCHAR(255) NULL AFTER nom");
+      }
+    })().catch((error) => {
+      libelleColumnReady = null;
+      throw error;
+    });
+  }
+  return libelleColumnReady;
+};
+
 const AgenceModel = {
   CATEGORIES,
+  LIBELLE_OBLIGATOIRE,
   normalizeCategorie,
+  ensureLibelleColumn,
 
   // ─── Trouver une agence par nom ────────────────────────────
   findByNom: async (nom) => {
@@ -30,6 +56,7 @@ const AgenceModel = {
 
   // ─── Récupérer toutes les agences ──────────────────────────
   findAll: async (active) => {
+    await ensureLibelleColumn();
     let query = "SELECT * FROM agences";
     const values = [];
     if (active !== undefined) {
@@ -42,7 +69,8 @@ const AgenceModel = {
   },
 
   // ─── Créer ou récupérer une agence ─────────────────────────
-  findOrCreate: async (nom, code, categorie = "agence") => {
+  findOrCreate: async (nom, code, categorie = "agence", libelle = "") => {
+    await ensureLibelleColumn();
     const nomTronque = String(nom).substring(0, 100);
     const codeTronque = code
       ? String(code).substring(0, 50).toUpperCase()
@@ -53,9 +81,9 @@ const AgenceModel = {
 
     const [result] = await pool.execute(
       `INSERT INTO agences
-   (nom, code, categorie, active, created_at, updated_at)
-   VALUES (?, ?, ?, TRUE, NOW(), NOW())`,
-      [nomTronque, codeTronque, normalizeCategorie(categorie) || "agence"],
+   (nom, libelle, code, categorie, active, created_at, updated_at)
+   VALUES (?, ?, ?, ?, TRUE, NOW(), NOW())`,
+      [nomTronque, cleanLibelle(libelle) || null, codeTronque, normalizeCategorie(categorie) || "agence"],
     );
 
     // Le nouveau service reçoit les types hérités de sa catégorie.
@@ -69,12 +97,17 @@ const AgenceModel = {
 
   // ─── Mettre à jour une agence ──────────────────────────────
   update: async (id, data) => {
+    await ensureLibelleColumn();
     const fields = [];
     const values = [];
 
     if (data.nom !== undefined) {
       fields.push("nom = ?");
       values.push(String(data.nom).substring(0, 100));
+    }
+    if (data.libelle !== undefined) {
+      fields.push("libelle = ?");
+      values.push(cleanLibelle(data.libelle) || null);
     }
     if (data.code !== undefined) {
       fields.push("code = ?");

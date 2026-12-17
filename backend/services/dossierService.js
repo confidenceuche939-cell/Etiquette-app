@@ -168,12 +168,20 @@ async function replaceForLabel(connection, label) {
 }
 
 const escapeLike = text => text.replace(/[\\%_]/g, match => '\\' + match);
-async function searchDossiers({ agenceId, typeId, numeroBoite, q, limit = 50, offset = 0 }) {
+async function searchDossiers({ agenceId, typeId, numeroBoite, annee, q, limit = 50, offset = 0 }) {
   await ensureDossierSchema();
   const where = ['d.agence_id = ?'];
   const params = [agenceId];
   if (typeId) { where.push('d.type_document_id = ?'); params.push(typeId); }
   if (numeroBoite) { where.push('d.numero_boite = ?'); params.push(String(numeroBoite)); }
+  // Classement par année : l'année de la boîte, ou à défaut celle de son numéro (ex. 006/2024).
+  const year = String(annee ?? '').trim();
+  if (/^\d{4}$/.test(year)) {
+    where.push("(d.annee LIKE ? OR (d.annee NOT REGEXP '(19|20)[0-9]{2}' AND d.numero_boite LIKE ?))");
+    params.push(`%${year}%`, `%${year}%`);
+  } else if (year === 'none') {
+    where.push("(d.annee NOT REGEXP '(19|20)[0-9]{2}' AND d.numero_boite NOT REGEXP '(19|20)[0-9]{2}')");
+  }
   const text = String(q ?? '').trim();
   if (text) {
     const like = `%${escapeLike(text)}%`;
@@ -189,6 +197,24 @@ async function searchDossiers({ agenceId, typeId, numeroBoite, q, limit = 50, of
       d.reference_dossier, d.client, d.annee, d.statut_pret, DATE_FORMAT(d.date_cloture, '%Y-%m-%d') AS date_cloture, d.data
     FROM dossiers d WHERE ${where.join(' AND ')} ORDER BY d.numero_boite, d.position LIMIT ? OFFSET ?`, [...params, size, skip]);
   return { total, items: items.map(({ data, ...item }) => ({ ...item, date_cloture: toDay(item.date_cloture), data: JSON.parse(data) })) };
+}
+
+const DOSSIER_COLUMNS = `d.id, d.label_id, d.agence_id, d.type_document_id, d.numero_boite, d.position,
+  d.reference_dossier, d.client, d.annee, d.statut_pret, DATE_FORMAT(d.date_cloture, '%Y-%m-%d') AS date_cloture, d.data`;
+const presentDossier = ({ data, ...item }) => ({ ...item, date_cloture: toDay(item.date_cloture), data: JSON.parse(data) });
+
+async function getDossier(id) {
+  await ensureDossierSchema();
+  const [rows] = await pool.query(`SELECT ${DOSSIER_COLUMNS} FROM dossiers d WHERE d.id = ?`, [id]);
+  if (!rows.length) throw Object.assign(new Error('Dossier introuvable.'), { status: 404 });
+  return presentDossier(rows[0]);
+}
+
+async function getDossierByPosition(labelId, position) {
+  await ensureDossierSchema();
+  const [rows] = await pool.query(`SELECT ${DOSSIER_COLUMNS} FROM dossiers d WHERE d.label_id = ? AND d.position = ?`, [labelId, position]);
+  if (!rows.length) throw Object.assign(new Error('Dossier introuvable.'), { status: 404 });
+  return presentDossier(rows[0]);
 }
 
 // Écrit une ligne de journal par changement de statut / de date de clôture (historique conservé même si le dossier est recréé).
@@ -411,4 +437,4 @@ async function controleDossiers({ references, agenceId, typeId }) {
   };
 }
 
-module.exports = { ensureDossierSchema, replaceForLabel, searchDossiers, updateConservation, dossiersASortir, parseDate, extractConservation, importConservation, controleDossiers, listJournal };
+module.exports = { ensureDossierSchema, replaceForLabel, searchDossiers, getDossier, getDossierByPosition, updateConservation, dossiersASortir, parseDate, extractConservation, importConservation, controleDossiers, listJournal };

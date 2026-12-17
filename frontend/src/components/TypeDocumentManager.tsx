@@ -15,7 +15,7 @@ import {
   deleteMetaField,
   createMetaFieldsBatch,
 } from "../services/metaFieldService";
-import { Agence, getAllAgences } from "../services/agenceService";
+import { Agence, getAllAgences, CATEGORIES_SERVICE } from "../services/agenceService";
 import ServiceSelectParCategorie from "./ServiceSelectParCategorie";
 
 interface TypeDocumentManagerProps {
@@ -57,6 +57,16 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
     agence_ids: [],
     categories: [],
   });
+
+  // ─── Type existant choisi dans la liste (évite les doublons) ───────
+  const [existingType, setExistingType] = useState<TypeDocument | null>(null);
+  const [listOpen, setListOpen] = useState(false);
+
+  // ─── États pour le modal d'affectation (liste « Tous les types ») ──
+  const [assignType, setAssignType] = useState<TypeDocument | null>(null);
+  const [assignSel, setAssignSel] = useState<{ agence_ids: number[]; categories: string[] }>({ agence_ids: [], categories: [] });
+  const [assignSearch, setAssignSearch] = useState("");
+  const [assignSaving, setAssignSaving] = useState(false);
 
   // ─── États pour le modal MetaField ─────────────────────────
   const [isMetaFieldModalOpen, setIsMetaFieldModalOpen] = useState(false);
@@ -138,6 +148,34 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
   // ─── CRUD Type ──────────────────────────────────────────────
   const handleTypeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    // Type existant choisi dans la liste : on l'affecte sans en créer un nouveau.
+    if (!editingType && existingType) {
+      if (typeFormData.agence_ids.length === 0 && typeFormData.categories.length === 0) {
+        setError("Choisissez un service (ou une catégorie) auquel affecter ce type.");
+        return;
+      }
+      try {
+        setError("");
+        setSuccess("");
+        const ids = Array.from(new Set([...(existingType.agence_ids || []), ...typeFormData.agence_ids]));
+        const cats = Array.from(new Set([...(existingType.categories_heritees || []), ...typeFormData.categories]));
+        await assignTypeToAgences(existingType.id, ids, cats);
+        setSuccess(`✅ Type "${existingType.nom}" affecté avec succès !`);
+        closeTypeModal();
+        await loadData();
+      } catch (err: any) {
+        setError(err.response?.data?.message || "Erreur lors de l'affectation");
+      }
+      return;
+    }
+
+    if (!editingType && doublonExact) {
+      setError(`Le type "${doublonExact.nom}" existe déjà : sélectionnez-le dans la liste.`);
+      setListOpen(true);
+      return;
+    }
+
     try {
       setError("");
       setSuccess("");
@@ -160,7 +198,8 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
         setSuccess(`✅ Type "${data.nom}" créé avec succès !`);
       }
 
-      if ((typeFormData.agence_ids && typeFormData.agence_ids.length > 0) || typeFormData.categories.length > 0) {
+      // L'affectation ne se fait qu'à la création : en modification, on passe par « Affecter ».
+      if (!editingType && (typeFormData.agence_ids.length > 0 || typeFormData.categories.length > 0)) {
         await assignTypeToAgences(typeId, typeFormData.agence_ids, typeFormData.categories);
       }
 
@@ -182,7 +221,32 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
     }
   };
 
+  // Service dans lequel on se trouve : le nouveau type lui est affecté automatiquement.
+  const serviceParDefaut: number[] =
+    serviceChoisi !== null ? [serviceChoisi] : agenceId ? [agenceId] : [];
+  const serviceParDefautNom = agences.find((a) => a.id === serviceParDefaut[0])?.nom;
+
+  const normaliser = (t: string) =>
+    t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+  const requete = normaliser(typeFormData.nom);
+  const suggestions = types
+    .filter((t) => requete === "" || normaliser(t.nom).includes(requete))
+    .sort((a, b) => a.nom.localeCompare(b.nom));
+  const doublonExact = types.find((t) => requete !== "" && normaliser(t.nom) === requete) || null;
+  const dejaDansService = (t: TypeDocument) =>
+    serviceParDefaut.length > 0 && serviceParDefaut.every((id) => (t.agence_ids || []).includes(id));
+
+  const choisirExistant = (t: TypeDocument) => {
+    setExistingType(t);
+    setTypeFormData((prev) => ({ ...prev, nom: t.nom }));
+    setListOpen(false);
+    setError("");
+  };
+
   const openTypeModal = (type?: TypeDocument) => {
+    setExistingType(null);
+    setListOpen(false);
     if (type) {
       setEditingType(type);
       setTypeFormData({
@@ -198,7 +262,7 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
         nom: "",
         code: "",
         description: "",
-        agence_ids: agenceId ? [agenceId] : [],
+        agence_ids: serviceParDefaut,
         categories: [],
       });
     }
@@ -207,6 +271,8 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
   };
 
   const closeTypeModal = () => {
+    setExistingType(null);
+    setListOpen(false);
     setIsTypeModalOpen(false);
     setEditingType(null);
     setTypeFormData({ nom: "", code: "", description: "", agence_ids: [], categories: [] });
@@ -223,33 +289,63 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
     }
   };
 
-  const toggleCategorie = (categorie: string) => {
+  type Selection = { agence_ids: number[]; categories: string[] };
+
+  // Cocher une catégorie : tous ses services (y compris ceux créés plus tard).
+  // La décocher retire ses services, sauf ceux listés dans `garder`.
+  const basculerCategorie = (prev: Selection, categorie: string, garder: number[] = []): Selection => {
     const ids = agences
-      .filter((a) => a.id !== undefined && (a.categorie || 'agence') === categorie)
+      .filter((a) => a.id !== undefined && (a.categorie || "agence") === categorie)
       .map((a) => a.id as number);
-    setTypeFormData((prev) => {
-      const active = prev.categories.includes(categorie);
-      return {
-        ...prev,
-        categories: active ? prev.categories.filter((c) => c !== categorie) : [...prev.categories, categorie],
-        agence_ids: active
-          ? prev.agence_ids.filter((id) => !ids.includes(id))
-          : Array.from(new Set([...prev.agence_ids, ...ids])),
-      };
-    });
+    const active = prev.categories.includes(categorie);
+    return {
+      categories: active ? prev.categories.filter((c) => c !== categorie) : [...prev.categories, categorie],
+      agence_ids: active
+        ? prev.agence_ids.filter((id) => !ids.includes(id) || garder.includes(id))
+        : Array.from(new Set([...prev.agence_ids, ...ids])),
+    };
   };
 
   // Décocher un service retire aussi l'héritage automatique de sa catégorie.
-  const toggleAgence = (agenceId: number) => {
-    const categorie = agences.find((a) => a.id === agenceId)?.categorie || 'agence';
-    setTypeFormData((prev) => {
-      const retire = prev.agence_ids.includes(agenceId);
-      return {
-        ...prev,
-        agence_ids: retire ? prev.agence_ids.filter((id) => id !== agenceId) : [...prev.agence_ids, agenceId],
-        categories: retire ? prev.categories.filter((c) => c !== categorie) : prev.categories,
-      };
-    });
+  const basculerService = (prev: Selection, id: number): Selection => {
+    const categorie = agences.find((a) => a.id === id)?.categorie || "agence";
+    const retire = prev.agence_ids.includes(id);
+    return {
+      agence_ids: retire ? prev.agence_ids.filter((x) => x !== id) : [...prev.agence_ids, id],
+      categories: retire ? prev.categories.filter((c) => c !== categorie) : prev.categories,
+    };
+  };
+
+  const toggleCategorie = (categorie: string) =>
+    setTypeFormData((prev) => ({ ...prev, ...basculerCategorie(prev, categorie, serviceParDefaut) }));
+
+  // ─── Affectation d'un type existant ─────────────────────────
+  const openAssignModal = (type: TypeDocument) => {
+    setAssignType(type);
+    setAssignSel({ agence_ids: type.agence_ids || [], categories: type.categories_heritees || [] });
+    setAssignSearch("");
+    setError("");
+  };
+
+  const closeAssignModal = () => {
+    setAssignType(null);
+    setAssignSearch("");
+  };
+
+  const handleAssignSave = async () => {
+    if (!assignType) return;
+    try {
+      setAssignSaving(true);
+      setError("");
+      await assignTypeToAgences(assignType.id, assignSel.agence_ids, assignSel.categories);
+      setSuccess(`✅ Type "${assignType.nom}" affecté à ${assignSel.agence_ids.length} service(s)`);
+      closeAssignModal();
+      await loadData();
+    } catch (err: any) {
+      setError(err.response?.data?.message || "Erreur lors de l'affectation");
+    } finally {
+      setAssignSaving(false);
+    }
   };
 
   // ─── CRUD MetaField ──────────────────────────────────────────
@@ -518,7 +614,9 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
           <thead>
             <tr className="bg-surface border-b border-border">
               <th className="px-4 py-3 text-left text-sm font-semibold text-primary">Type de document</th>
-              <th className="px-4 py-3 text-left text-sm font-semibold text-primary">Service producteur</th>
+              {groupe === 'tous' && (
+                <th className="px-4 py-3 text-left text-sm font-semibold text-primary">Affecté à</th>
+              )}
               <th className="px-4 py-3 text-left text-sm font-semibold text-primary">Statut</th>
               <th className="px-4 py-3 text-left text-sm font-semibold text-primary">Actions</th>
             </tr>
@@ -527,19 +625,14 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
             {typesVisibles.map((type) => (
               <tr key={type.id} className="border-b border-border hover:bg-surface/50 transition-colors">
                 <td className="px-4 py-3">{type.nom}</td>
-                <td className="px-4 py-3">
-                  <div className="flex flex-wrap gap-1">
-                    {type.agence_noms && type.agence_noms.length > 0 ? (
-                      type.agence_noms.map((nom, i) => (
-                        <span key={i} className="bg-blue-50 text-blue-700 px-2 py-0.5 rounded text-xs font-mono border border-blue-200">
-                          {nom}
-                        </span>
-                      ))
-                    ) : (
-                      <span className="text-muted text-xs">Aucune</span>
-                    )}
-                  </div>
-                </td>
+                {groupe === 'tous' && (
+                  <td className="px-4 py-3 text-xs font-mono text-muted" title={(type.agence_noms || []).join(", ")}>
+                    {(type.agence_ids || []).length === 0
+                      ? <span className="text-amber-600">Non affecté</span>
+                      : `${type.agence_ids.length} service${type.agence_ids.length > 1 ? "s" : ""}`}
+                  </td>
+                )}
+
                 <td className="px-4 py-3">
                   <span className={`px-2.5 py-1 rounded-full text-xs font-mono font-medium ${
                     type.active
@@ -553,6 +646,9 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
                   <div className="flex gap-2 flex-wrap">
                     <button onClick={() => openTypeModal(type)} className="text-blue-600 hover:text-blue-800 text-xs font-mono px-2 py-1 rounded hover:bg-blue-50">
                       ✏️ Modifier
+                    </button>
+                    <button onClick={() => openAssignModal(type)} className="text-emerald-700 hover:text-emerald-900 text-xs font-mono px-2 py-1 rounded hover:bg-emerald-50">
+                      🏢 Affecter
                     </button>
                     <button onClick={() => loadMetaFields(type.id, type.nom)} className="text-purple-600 hover:text-purple-800 text-xs font-mono px-2 py-1 rounded hover:bg-purple-50">
                       📋 Champs
@@ -598,72 +694,187 @@ const TypeDocumentManager: React.FC<TypeDocumentManagerProps> = ({
                 <label className="block text-sm font-medium text-primary mb-1.5">
                   Type de document * <span className="text-accent">(ex: Pièces de caisse)</span>
                 </label>
-                <input
-                  type="text"
-                  value={typeFormData.nom}
-                  onChange={(e) => setTypeFormData({ ...typeFormData, nom: e.target.value })}
-                  className="ui-field"
-                  placeholder="Nom du type"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-primary mb-1.5">Description</label>
-                <textarea
-                  value={typeFormData.description}
-                  onChange={(e) => setTypeFormData({ ...typeFormData, description: e.target.value })}
-                  className="ui-field resize-none"
-                  placeholder="Description optionnelle..."
-                  rows={2}
-                />
-              </div>
-              <div>
-                <label className="block font-mono text-xs text-muted mb-2 font-semibold">
-                  Service producteur <span className="text-accent">(sélection multiple)</span>
-                </label>
-                <div className="flex flex-wrap gap-2 mb-2">
-                  {[['agence', 'Toutes les agences'], ['direction', 'Toutes les directions'], ['service', 'Tous les services']].map(([value, label]) => (
+                {existingType ? (
+                  <div className="flex items-center justify-between gap-2 rounded border border-border bg-surface px-3 py-2 text-sm">
+                    <span>✓ Type existant : <strong>{existingType.nom}</strong></span>
                     <button
-                      key={value}
                       type="button"
-                      onClick={() => toggleCategorie(value)}
-                      className={`ui-button text-xs ${typeFormData.categories.includes(value) ? 'ring-2 ring-accent' : ''}`}
+                      onClick={() => { setExistingType(null); setTypeFormData((prev) => ({ ...prev, nom: "" })); setListOpen(true); }}
+                      className="text-xs font-mono text-blue-600 hover:text-blue-800"
                     >
-                      {typeFormData.categories.includes(value) ? '✓ ' : ''}{label}
+                      Changer
                     </button>
-                  ))}
-                </div>
-                <div className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto border border-border rounded p-2 bg-surface">
-                  {agences.map((agence) => (
-                    <label key={agence.id} className="flex items-center gap-2 font-mono text-sm cursor-pointer hover:bg-white px-2 py-1 rounded">
-                      <input
-                        type="checkbox"
-                        checked={agence.id !== undefined && typeFormData.agence_ids.includes(agence.id)}
-                        onChange={() => agence.id !== undefined && toggleAgence(agence.id)}
-                        className="w-4 h-4 accent-accent"
-                      />
-                      <span>{agence.nom}</span>
-                      <span className="text-xs text-muted">({agence.categorie || 'agence'})</span>
-                    </label>
-                  ))}
-                  {agences.length === 0 && (
-                    <span className="col-span-2 text-center text-muted text-xs py-2">Aucune agence disponible</span>
-                  )}
-                </div>
-                <p className="text-xs text-muted mt-1">
-                  {typeFormData.agence_ids.length} service{typeFormData.agence_ids.length > 1 ? "s" : ""} sélectionné{typeFormData.agence_ids.length > 1 ? "s" : ""}{typeFormData.categories.length > 0 ? ` · héritage automatique : ${typeFormData.categories.join(", ")}` : ""}
-                </p>
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      value={typeFormData.nom}
+                      onChange={(e) => { setTypeFormData({ ...typeFormData, nom: e.target.value }); setListOpen(true); }}
+                      onFocus={() => !editingType && setListOpen(true)}
+                      onBlur={() => setListOpen(false)}
+                      className="ui-field"
+                      placeholder={editingType ? "Nom du type" : "Rechercher ou saisir un nouveau type"}
+                      autoComplete="off"
+                      required
+                    />
+                    {!editingType && listOpen && suggestions.length > 0 && (
+                      <ul className="mt-1 max-h-40 overflow-y-auto rounded border border-border bg-white">
+                        {suggestions.map((t) => {
+                          const deja = dejaDansService(t);
+                          return (
+                            <li key={t.id}>
+                              <button
+                                type="button"
+                                disabled={deja}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => choisirExistant(t)}
+                                className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-sm hover:bg-surface disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <span>{t.nom}{!t.active ? " (inactif)" : ""}</span>
+                                {deja && <span className="text-xs text-muted">déjà dans ce service</span>}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                    {!editingType && (
+                      doublonExact ? (
+                        <p className="mt-1 text-xs text-amber-600">Ce type existe déjà : sélectionnez-le dans la liste.</p>
+                      ) : (
+                        <p className="mt-1 text-xs text-muted">Si le type existe déjà, sélectionnez-le dans la liste plutôt que de le recréer.</p>
+                      )
+                    )}
+                  </>
+                )}
               </div>
+              {!existingType && (
+                <div>
+                  <label className="block text-sm font-medium text-primary mb-1.5">Description</label>
+                  <textarea
+                    value={typeFormData.description}
+                    onChange={(e) => setTypeFormData({ ...typeFormData, description: e.target.value })}
+                    className="ui-field resize-none"
+                    placeholder="Description optionnelle..."
+                    rows={2}
+                  />
+                </div>
+              )}
+              {!editingType && (
+                <div>
+                  <label className="block font-mono text-xs text-muted mb-2 font-semibold">
+                    Service producteur
+                  </label>
+                  {serviceParDefautNom ? (
+                    <p className="mb-2 rounded border border-border bg-surface px-3 py-2 text-sm">
+                      📌 Sera ajouté à : <strong>{serviceParDefautNom}</strong>
+                    </p>
+                  ) : (
+                    <p className="mb-2 text-xs text-muted">
+                      Aucun service sélectionné : le type sera créé sans affectation. Vous pourrez l'affecter ensuite avec « 🏢 Affecter ».
+                    </p>
+                  )}
+                  <p className="mb-1 text-xs text-muted">Ajouter aussi à :</p>
+                  <div className="flex flex-wrap gap-2">
+                    {[['agence', 'Toutes les agences'], ['direction', 'Toutes les directions'], ['service', 'Tous les services']].map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => toggleCategorie(value)}
+                        className={`ui-button text-xs ${typeFormData.categories.includes(value) ? 'ring-2 ring-accent' : ''}`}
+                      >
+                        {typeFormData.categories.includes(value) ? '✓ ' : ''}{label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {error && <div className="text-sm text-red-600 bg-red-50 px-3 py-2 rounded border border-red-200">❌ {error}</div>}
               <div className="ui-modal-actions">
                 <button type="submit" className="ui-button ui-button-primary flex-1">
-                  {editingType ? "💾 Mettre à jour" : "✨ Créer"}
+                  {editingType ? "💾 Mettre à jour" : existingType ? "✅ Affecter" : "✨ Créer"}
                 </button>
                 <button type="button" onClick={closeTypeModal} className="ui-button ui-button-secondary flex-1">
                   Annuler
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ─── MODAL AFFECTATION ─────────────────────────────────── */}
+      {assignType && (
+        <div className="ui-modal-overlay" onClick={closeAssignModal}>
+          <div className="ui-modal-panel max-w-lg" onClick={(e) => e.stopPropagation()}>
+            <div className="ui-modal-header">
+              <h3 className="ui-modal-title">🏢 Affecter « {assignType.nom} »</h3>
+              <button type="button" onClick={closeAssignModal} className="ui-icon-button text-xl" aria-label="Fermer">✕</button>
+            </div>
+
+            <div className="flex flex-wrap gap-2 mb-3">
+              {[['agence', 'Toutes les agences'], ['direction', 'Toutes les directions'], ['service', 'Tous les services']].map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setAssignSel((prev) => basculerCategorie(prev, value))}
+                  className={`ui-button text-xs ${assignSel.categories.includes(value) ? 'ring-2 ring-accent' : ''}`}
+                >
+                  {assignSel.categories.includes(value) ? '✓ ' : ''}{label}
+                </button>
+              ))}
+            </div>
+
+            <input
+              type="text"
+              value={assignSearch}
+              onChange={(e) => setAssignSearch(e.target.value)}
+              className="ui-field mb-3"
+              placeholder="Rechercher un service..."
+            />
+
+            <div className="max-h-72 overflow-y-auto border border-border rounded p-2 bg-surface space-y-3">
+              {CATEGORIES_SERVICE.map(({ value: cat, label }) => {
+                const liste = agences.filter(
+                  (a) =>
+                    a.id !== undefined &&
+                    (a.categorie || "agence") === cat &&
+                    a.nom.toLowerCase().includes(assignSearch.trim().toLowerCase())
+                );
+                if (liste.length === 0) return null;
+                return (
+                  <div key={cat}>
+                    <p className="text-xs font-semibold text-muted mb-1">{label}s</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                      {liste.map((a) => (
+                        <label key={a.id} className="flex items-center gap-2 font-mono text-sm cursor-pointer hover:bg-white px-2 py-1 rounded">
+                          <input
+                            type="checkbox"
+                            checked={assignSel.agence_ids.includes(a.id)}
+                            onChange={() => setAssignSel((prev) => basculerService(prev, a.id))}
+                            className="w-4 h-4 accent-accent"
+                          />
+                          <span>{a.nom}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="text-xs text-muted mt-1">
+              {assignSel.agence_ids.length} service{assignSel.agence_ids.length > 1 ? "s" : ""} sélectionné{assignSel.agence_ids.length > 1 ? "s" : ""}
+              {assignSel.categories.length > 0 ? ` · héritage automatique : ${assignSel.categories.join(", ")}` : ""}
+            </p>
+
+            {error && <div className="mt-3 text-sm text-red-600 bg-red-50 px-3 py-2 rounded border border-red-200">❌ {error}</div>}
+            <div className="ui-modal-actions">
+              <button type="button" onClick={handleAssignSave} disabled={assignSaving} className="ui-button ui-button-primary flex-1">
+                {assignSaving ? "⏳ Enregistrement..." : "💾 Enregistrer"}
+              </button>
+              <button type="button" onClick={closeAssignModal} className="ui-button ui-button-secondary flex-1">Annuler</button>
+            </div>
           </div>
         </div>
       )}

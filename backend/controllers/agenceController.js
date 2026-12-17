@@ -76,6 +76,7 @@ const getAgenceById = async (req, res) => {
 const createAgence = async (req, res) => {
   try {
     const { nom, code } = req.body;
+    const libelle = String(req.body.libelle ?? "").trim();
     const categorie = AgenceModel.normalizeCategorie(req.body.categorie);
     
     if (!nom) {
@@ -92,6 +93,13 @@ const createAgence = async (req, res) => {
       });
     }
 
+    if (!libelle && AgenceModel.LIBELLE_OBLIGATOIRE.includes(categorie)) {
+      return res.status(400).json({
+        success: false,
+        message: "Le libellé est obligatoire pour une agence ou une direction",
+      });
+    }
+
     const existing = await AgenceModel.findByNom(nom);
     if (existing) {
       return res.status(400).json({
@@ -100,7 +108,7 @@ const createAgence = async (req, res) => {
       });
     }
 
-    const agence = await AgenceModel.findOrCreate(nom, code || nom, categorie);
+    const agence = await AgenceModel.findOrCreate(nom, code || nom, categorie, libelle);
     
     res.status(201).json({
       success: true,
@@ -127,7 +135,7 @@ const updateAgence = async (req, res) => {
       });
     }
 
-    const { nom, code, active, categorie } = req.body;
+    const { nom, code, active, categorie, libelle } = req.body;
 
     if (categorie !== undefined && !AgenceModel.normalizeCategorie(categorie)) {
       return res.status(400).json({
@@ -144,6 +152,19 @@ const updateAgence = async (req, res) => {
       });
     }
 
+    // Un libellé envoyé vide est refusé pour une agence ou une direction.
+    const categorieFinale = AgenceModel.normalizeCategorie(categorie !== undefined ? categorie : agence.categorie);
+    if (
+      libelle !== undefined &&
+      !String(libelle ?? "").trim() &&
+      AgenceModel.LIBELLE_OBLIGATOIRE.includes(categorieFinale)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Le libellé est obligatoire pour une agence ou une direction",
+      });
+    }
+
     if (nom && nom !== agence.nom) {
       const existing = await AgenceModel.findByNom(nom);
       if (existing && existing.id !== id) {
@@ -156,6 +177,7 @@ const updateAgence = async (req, res) => {
 
     const updateData = {};
     if (nom !== undefined) updateData.nom = nom;
+    if (libelle !== undefined) updateData.libelle = libelle;
     if (code !== undefined) updateData.code = code || nom || agence.nom;
     if (categorie !== undefined) updateData.categorie = categorie;
     if (active !== undefined) updateData.active = active;

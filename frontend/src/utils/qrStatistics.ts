@@ -1,6 +1,7 @@
 import { LabelRecord } from "../types";
+import { QrContentSettings, defaultQrContent } from "./qrContent";
 
-export interface QrStatisticsSettings {
+export interface QrStatisticsSettings extends QrContentSettings {
   hiddenColumns: string[];
   enabled: boolean;
   columns: string[];
@@ -14,6 +15,7 @@ export interface QrStatisticsSettings {
   groupedValueField: string;
 }
 export const defaultQrStatistics: QrStatisticsSettings = {
+  ...defaultQrContent,
   hiddenColumns: [],
   enabled: false,
   columns: [],

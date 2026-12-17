@@ -1,5 +1,6 @@
 import { QrStatisticsSettings, defaultQrStatistics } from '../utils/qrStatistics';
-import React, { createContext, useContext, useState, ReactNode } from "react";
+import React, { createContext, useCallback, useContext, useRef, useState, ReactNode } from "react";
+import { getModeleDefaut, saveModeleDefaut } from "../services/typeDocumentService";
 import {
   ColumnCount,
   LabelSize,
@@ -23,6 +24,9 @@ interface SettingsContextValue {
   setQrSpacing: (value: number) => void;
   boxPrefix: string;
   setBoxPrefix: (value: string) => void;
+  /** Affichage des listes de noms (ex. Nom Client) : à la suite ou un par ligne. */
+  clientListLayout: 'inline' | 'lines';
+  setClientListLayout: (value: 'inline' | 'lines') => void;
   // États
   cols: ColumnCount;
   size: LabelSize;
@@ -57,6 +61,14 @@ interface SettingsContextValue {
   // Modèle d'étiquette figé par type de document
   getModele: () => Record<string, any>;
   applyModele: (modele: Record<string, any>) => void;
+  // Paramètres par défaut (enregistrés sur le serveur, communs à tous les types)
+  defaultModele: Record<string, any> | null;
+  /** Recharge les paramètres par défaut depuis le serveur et les renvoie. */
+  loadDefaults: () => Promise<Record<string, any> | null>;
+  /** Remet les réglages d'usine puis applique les paramètres par défaut. */
+  applyDefaults: (defaults?: Record<string, any> | null) => void;
+  /** Enregistre les réglages actuels comme paramètres par défaut. */
+  saveAsDefault: () => Promise<void>;
 }
 
 const SettingsContext = createContext<SettingsContextValue | undefined>(
@@ -95,6 +107,7 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({
   const [valueSpacing, setValueSpacing] = useState(0);
   const [qrSpacing, setQrSpacing] = useState(12);
   const [boxPrefix, setBoxPrefix] = useState('Boîte N°');
+  const [clientListLayout, setClientListLayout] = useState<'inline' | 'lines'>('inline');
   const [fieldRange, setFieldRange] = useState({ enabled: false, from: '', to: '' });
 
   const updateFilter = (
@@ -130,14 +143,13 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({
 
   const getModele = () => ({
     cols, size, fontSize, fontStyle, fontFamily, visibleFields, labelsPerPage, labelLayout, orientation,
-    showQr, valueSpacing, qrSpacing, boxPrefix, qrStatistics,
+    showQr, valueSpacing, qrSpacing, boxPrefix, qrStatistics, clientListLayout,
   });
 
   const applyModele = (m: Record<string, any>) => {
     if (!m || typeof m !== 'object') return;
     if (m.cols !== undefined) setCols(m.cols);
     if (m.size !== undefined) setSize(m.size);
-    if (m.fontSize) setFontSize(m.fontSize);
     if (m.fontStyle) setFontStyle(m.fontStyle);
     if (m.fontFamily) setFontFamily(m.fontFamily);
     if (Array.isArray(m.visibleFields)) setVisibleFields(m.visibleFields);
@@ -148,7 +160,46 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({
     if (m.valueSpacing !== undefined) setValueSpacing(m.valueSpacing);
     if (m.qrSpacing !== undefined) setQrSpacing(m.qrSpacing);
     if (m.boxPrefix !== undefined) setBoxPrefix(m.boxPrefix);
-    if (m.qrStatistics) setQrStatistics(m.qrStatistics);
+    if (m.clientListLayout === 'inline' || m.clientListLayout === 'lines') setClientListLayout(m.clientListLayout);
+    // Les anciens modèles n'ont pas forcément la taille des libellés.
+    if (m.fontSize) setFontSize({ ...DEFAULT_FONT_SIZE, ...m.fontSize });
+    // Les anciens modèles n'ont pas les nouveaux réglages du QR : compléter avec les valeurs par défaut.
+    if (m.qrStatistics) setQrStatistics({ ...defaultQrStatistics, ...m.qrStatistics });
+  };
+
+  // ─── Paramètres par défaut ───────────────────────────────
+  // Les champs visibles dépendent du type de document : ils ne font pas
+  // partie des paramètres par défaut (le modèle du type s'en charge).
+  const withoutFields = (config: Record<string, any>) => {
+    const { visibleFields: _ignored, ...rest } = config || {};
+    return rest;
+  };
+  const FACTORY = useRef({
+    cols: 2, size: "md", fontSize: DEFAULT_FONT_SIZE, fontStyle: DEFAULT_FONT_STYLE, fontFamily: "Arial",
+    labelsPerPage: 2, labelLayout: "auto", orientation: "landscape", showQr: true, valueSpacing: 0,
+    qrSpacing: 12, boxPrefix: "Boîte N°", qrStatistics: defaultQrStatistics, clientListLayout: "inline",
+  }).current;
+  const [defaultModele, setDefaultModele] = useState<Record<string, any> | null>(null);
+
+  const loadDefaults = useCallback(async () => {
+    try {
+      const data = await getModeleDefaut();
+      const config = data?.config ? withoutFields(data.config) : null;
+      setDefaultModele(config);
+      return config;
+    } catch {
+      return null; // serveur injoignable ou non connecté : réglages d'usine
+    }
+  }, []);
+
+  const applyDefaults = (defaults: Record<string, any> | null = defaultModele) => {
+    applyModele({ ...FACTORY, ...(defaults || {}) });
+  };
+
+  const saveAsDefault = async () => {
+    const config = withoutFields(getModele());
+    await saveModeleDefaut(config);
+    setDefaultModele(config);
   };
 
   return (
@@ -160,6 +211,7 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({
         valueSpacing, setValueSpacing,
         qrSpacing, setQrSpacing,
         boxPrefix, setBoxPrefix,
+        clientListLayout, setClientListLayout,
         cols,
         size,
         fontSize,
@@ -186,6 +238,10 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({
         reorderFields,
         getModele,
         applyModele,
+        defaultModele,
+        loadDefaults,
+        applyDefaults,
+        saveAsDefault,
       }}
     >
       {children}

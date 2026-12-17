@@ -195,6 +195,37 @@ function groupByBox(records: LabelRecord[], boxField: string): BoxGroup[] {
     });
 }
 
+// ─── Contenu statique de la page d'accueil ────────────────────
+
+const PARCOURS = ["Importer", "Vérifier", "Imprimer"];
+
+const ETAPES_AIDE: [string, string][] = [
+  ["Importer", "Choisissez le service et le type, puis déposez le fichier Excel."],
+  ["Vérifier", "Consultez les boîtes et leurs dossiers pour repérer les erreurs."],
+  ["Imprimer", "Réglez le format de l’étiquette et lancez l’impression."],
+];
+
+const COLONNES_ATTENDUES = ["N° de la Boite", "Date de Production", "Type de Document", "Nom des caissiers", "Nom de l'Agence", "Année"];
+
+const EXEMPLE_LIGNES = [
+  ["001/2023", "08/08/2023", "Pièces de caisse", "Djénéba C.", "DGEI", "2023"],
+  ["002/2023", "09/08/2023", "Pièces de caisse", "Moussa D.", "DGEI", "2023"],
+];
+
+// ─── Icônes ───────────────────────────────────────────────────
+
+const Svg: React.FC<{ className?: string; children: React.ReactNode }> = ({ className, children }) => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`shrink-0 ${className || ""}`}>
+    {children}
+  </svg>
+);
+const IconChevron = () => <Svg className="!h-4 !w-4 text-secondary"><path d="m9 6 6 6-6 6" /></Svg>;
+const IconCheck = () => <Svg><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></Svg>;
+const IconAlert = () => <Svg><circle cx="12" cy="12" r="9" /><path d="M12 8v5" /><path d="M12 16.5h.01" /></Svg>;
+const IconInfo: React.FC<{ className?: string }> = ({ className }) => <Svg className={className}><circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><path d="M12 7.5h.01" /></Svg>;
+const IconLock = () => <Svg><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></Svg>;
+const IconSpinner = () => <Svg className="animate-spin motion-reduce:animate-none text-accent"><path d="M12 3a9 9 0 1 0 9 9" /></Svg>;
+
 // ─── Composant Home ───────────────────────────────────────────
 
 const Home: React.FC = () => {
@@ -520,6 +551,7 @@ const Home: React.FC = () => {
   const executePrint = useCallback(() => printWithPerformance("home-preview"), []);
 
   const reset = () => {
+    modeleEtiquette.nouvelleGeneration(); // repartir des paramètres par défaut
     setBoxes([]);
     setRawRecords([]);
     setFields([]);
@@ -550,6 +582,7 @@ const Home: React.FC = () => {
 
   const statisticsRecords = useMemo(() => filteredBoxes.flatMap(box => box.records), [filteredBoxes]);
   const hasData = boxes.length > 0 && uploadSuccess;
+  const isProgress = uploading && error.startsWith("⏳");
   const totalBoxes = filteredBoxes.length;
   const validationErrorPages = Math.ceil(validationErrors.length / ERROR_PAGE_SIZE);
   const visibleValidationErrors = validationErrors.slice(
@@ -561,235 +594,308 @@ const Home: React.FC = () => {
   return (
     <div className="flex flex-1 min-h-[calc(100vh-120px)]">
       {!hasData ? (
-        <main className="flex-1 w-full">
-          <div className="mx-auto max-w-6xl py-2 lg:py-8">
-            <header className="mb-8 max-w-2xl">
-              <h1 className="text-3xl font-bold tracking-tight text-primary">Préparer des étiquettes</h1>
-              <p className="mt-2 text-base text-muted">
-                Importez le fichier Excel d’un service producteur. Les dossiers sont regroupés par boîte, puis mis en page pour l’impression.
-              </p>
-            </header>
+        <main className="home-b -mx-4 -my-6 min-h-[calc(100vh-4rem)] flex-1 bg-background px-4 py-8 text-primary sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+          <div className="mx-auto flex w-full max-w-[1380px] flex-col gap-7">
+            {/* ─── Fil d'Ariane, titre et parcours en 3 étapes ─── */}
+            <div className="flex flex-col gap-4">
+              <nav aria-label="Fil d'Ariane" className="flex flex-wrap items-center gap-2 text-sm text-secondary">
+                <span>Accueil</span>
+                <IconChevron />
+                <span>Étiquettes</span>
+                <IconChevron />
+                <span aria-current="page" className="font-semibold text-primary">Préparer des étiquettes</span>
+              </nav>
 
-            <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,28rem)_minmax(0,1fr)]">
-              <section aria-label="Importer un fichier" className="ui-card ui-card-raised p-6">
-                <h2 className="mb-5 text-lg font-bold text-primary">Fichier à importer</h2>
-            <div className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-primary mb-1.5">
-                  Service producteur
-                </label>
-                <ServiceSelect
-                  agences={agences}
-                  value={selectedAgenceId || null}
-                  onChange={(id) => setSelectedAgenceId(id ?? 0)}
-                  detail={(a) => (a.active ? "" : "inactive")}
-                  disabled={loadingAgences}
-                  placeholder="Choisir un service"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-primary mb-1.5">
-                  Type de document
-                </label>
-                <select
-                  value={selectedTypeId || ""}
-                  onChange={(e) => setSelectedTypeId(Number(e.target.value))}
-                  className="ui-field w-full"
-                  disabled={!selectedAgenceId || loadingAgences}
-                >
-                  <option value="">Choisir un type</option>
-                  {types.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.nom} {!t.active && "(inactif)"}
-                    </option>
-                  ))}
-                </select>
-                {selectedAgenceId && types.length === 0 && !loadingAgences && (
-                  <p className="text-sm text-amber-700 mt-1.5">
-                    Aucun type n’est rattaché à ce service. Ajoutez-en un dans l’écran Types.
+              <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+                <div className="max-w-2xl">
+                  <h1 className="font-display text-3xl font-bold tracking-tight text-primary">Préparer des étiquettes</h1>
+                  <p className="mt-1 text-base text-secondary">
+                    Suivez les trois étapes pour générer et imprimer vos étiquettes de boîtes avec QR code. Les dossiers sont regroupés par boîte, puis mis en page pour l’impression.
                   </p>
-                )}
+                </div>
+
+                <ol aria-label="Étapes à suivre" className="flex shrink-0 items-center gap-3 self-start rounded-lg border border-border bg-surface px-5 py-3 shadow-sm lg:self-auto">
+                  {PARCOURS.map((etape, i) => (
+                    <React.Fragment key={etape}>
+                      {i > 0 && <li aria-hidden="true" className="h-px w-6 shrink-0 bg-border-strong/50" />}
+                      <li aria-current={i === 0 ? "step" : undefined} className="flex shrink-0 items-center gap-2">
+                        <span
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${
+                            i === 0 ? "bg-accent text-white" : "bg-surface-muted text-secondary"
+                          }`}
+                        >
+                          {i + 1}
+                        </span>
+                        <span className={`whitespace-nowrap text-sm ${i === 0 ? "font-semibold text-primary" : "text-secondary"}`}>
+                          {etape}
+                        </span>
+                      </li>
+                    </React.Fragment>
+                  ))}
+                </ol>
               </div>
             </div>
 
-            <div className="mt-5"><FileUpload onFile={handleFile} loading={loading || uploading} /></div>
-
-            {error && (
-              <div className="mt-3 p-4 rounded border border-red-500 bg-red-50">
-                <div className="flex items-start gap-3">
-                  <div className="text-red-500 text-xl">❌</div>
-                  <div className="flex-1">
-                    <p className="text-sm text-red-700 font-mono font-semibold">
-                      Erreur de validation
-                    </p>
-                    <p className="text-sm text-red-600 font-mono whitespace-pre-line">
-                      {error}
-                    </p>
-                    {validationErrors.length > 0 && (
-                      <div className="mt-3 rounded border border-red-200 bg-white p-3">
-                        <ul className="space-y-1 font-mono text-xs text-red-700">
-                          {visibleValidationErrors.map((rowError, index) => (
-                            <li key={`${rowError.sheet}-${rowError.row}-${index}`}>
-                              Feuille « {rowError.sheet} », ligne {rowError.row}
-                            </li>
-                          ))}
-                        </ul>
-                        {validationErrorPages > 1 && (
-                          <div className="mt-3 flex items-center justify-between gap-3 border-t border-red-100 pt-3">
-                            <button
-                              type="button"
-                              onClick={() => setValidationErrorPage((page) => Math.max(0, page - 1))}
-                              disabled={validationErrorPage === 0}
-                              className="rounded border border-red-300 px-3 py-1 font-mono text-xs text-red-700 disabled:cursor-not-allowed disabled:opacity-40"
-                            >
-                              Précédent
-                            </button>
-                            <span className="font-mono text-xs text-red-600">
-                              Page {validationErrorPage + 1} sur {validationErrorPages} — {validationErrors.length} lignes
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setValidationErrorPage((page) => Math.min(validationErrorPages - 1, page + 1))}
-                              disabled={validationErrorPage >= validationErrorPages - 1}
-                              className="rounded border border-red-300 px-3 py-1 font-mono text-xs text-red-700 disabled:cursor-not-allowed disabled:opacity-40"
-                            >
-                              Suivant
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    {(error.includes("type") || error.includes("Pièce")) && (
-                      <div className="mt-2 p-2 bg-red-100 rounded border border-red-300">
-                        <p className="text-xs text-red-700 font-mono">
-                          💡 Astuce: Vérifiez que le type de document dans votre fichier Excel 
-                          correspond à celui sélectionné dans le menu déroulant.
-                        </p>
-                        <p className="text-xs text-red-600 font-mono mt-1">
-                          📌 Exemple: "Pièce de caisse" → sélectionnez "Pièces de caisse"
-                        </p>
-                      </div>
-                    )}
-                    {error.includes("agence") && (
-                      <div className="mt-2 p-2 bg-red-100 rounded border border-red-300">
-                        <p className="text-xs text-red-700 font-mono">
-                          💡 Astuce: Vérifiez que le nom de l'agence dans votre fichier Excel 
-                          correspond à celui sélectionné dans le menu déroulant.
-                        </p>
-                      </div>
-                    )}
-                    {error.includes("créer") && (
-                      <div className="mt-2 p-2 bg-amber-100 rounded border border-amber-300">
-                        <p className="text-xs text-amber-700 font-mono">
-                          💡 Le type que vous utilisez n'existe pas encore dans la base de données.
-                          Veuillez le créer d'abord dans la section "Types de documents".
-                        </p>
-                      </div>
-                    )}
+            {/* ─── Grille principale : 8 colonnes de contenu + 4 colonnes d'aide ─── */}
+            <div className="grid grid-cols-1 items-start gap-7 xl:grid-cols-12">
+              <div className="flex flex-col gap-6 xl:col-span-8">
+                {/* Carte 1 : service, type et fichier */}
+                <section aria-labelledby="home-etape-import" className="flex flex-col gap-6 rounded-lg border border-border bg-white p-6 shadow-sm">
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-accent-light font-display text-base font-semibold text-accent-hover">1</span>
+                    <h2 id="home-etape-import" className="font-display text-xl font-semibold text-primary">
+                      Choisir le service et importer le fichier Excel
+                    </h2>
                   </div>
-                </div>
-              </div>
-            )}
 
-            {importStats && uploadSuccess && (
-              <div
-                className={`mt-3 p-3 rounded border ${
-                  importStats.isReimport
-                    ? "bg-amber-50 border-amber-200"
-                    : "bg-green-50 border-green-200"
-                }`}
-              >
-                <p
-                  className={`text-sm font-mono ${
-                    importStats.isReimport ? "text-amber-700" : "text-green-700"
-                  }`}
-                >
-                  {importStats.isReimport ? "🔄" : "✅"}
-                  {importStats.message ||
-                    `Stockage terminé : ${importStats.saved} boîte(s) sauvegardée(s)`}
-                  {importStats.doublons > 0 && (
-                    <span className="text-amber-600 ml-2">
-                      ⚠️ {importStats.doublons} doublon(s) ignoré(s)
-                    </span>
-                  )}
-                </p>
-                <div className="mt-1 text-xs text-muted font-mono flex flex-wrap gap-3">
-                  <span>🏢 {importStats.agences} agence(s) trouvée(s)</span>
-                  {importStats.nouvellesAgences > 0 && (
-                    <span className="text-accent">
-                      ✨ +{importStats.nouvellesAgences} nouvelle(s)
-                    </span>
-                  )}
-                  <span>📄 {importStats.types} type(s) trouvé(s)</span>
-                  {importStats.nouveauxTypes > 0 && (
-                    <span className="text-accent">
-                      ✨ +{importStats.nouveauxTypes} nouveau(x)
-                    </span>
-                  )}
-                  <span>🔗 {importStats.relations} relation(s) créée(s)</span>
-                </div>
-                {detectedFields.length > 0 && (
-                  <p className="mt-1 text-xs text-muted/60 font-mono">
-                    🔍 Champs détectés : {detectedFields.join(", ")}
-                  </p>
-                )}
-                {sheetNames.length > 0 && (
-                  <p className="mt-1 text-xs text-muted/60 font-mono">
-                    📑 Feuilles : {sheetNames.join(", ")}
-                  </p>
-                )}
-              </div>
-            )}
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <div>
+                      <label htmlFor="home-service" className="mb-1.5 block text-sm font-semibold text-primary">
+                        Service producteur
+                      </label>
+                      <ServiceSelect
+                        id="home-service"
+                        agences={agences}
+                        value={selectedAgenceId || null}
+                        onChange={(id) => setSelectedAgenceId(id ?? 0)}
+                        detail={(a) => (a.active ? "" : "inactive")}
+                        disabled={loadingAgences}
+                        placeholder="Choisir un service"
+                      />
+                    </div>
 
-              </section>
+                    <div>
+                      <label htmlFor="home-type" className="mb-1.5 block text-sm font-semibold text-primary">
+                        Type de document
+                      </label>
+                      <select
+                        id="home-type"
+                        value={selectedTypeId || ""}
+                        onChange={(e) => setSelectedTypeId(Number(e.target.value))}
+                        className="ui-field w-full"
+                        disabled={!selectedAgenceId || loadingAgences}
+                      >
+                        <option value="">Choisir un type</option>
+                        {types.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.nom} {!t.active && "(inactif)"}
+                          </option>
+                        ))}
+                      </select>
+                      {selectedAgenceId && types.length === 0 && !loadingAgences && (
+                        <p className="mt-1.5 text-sm text-warning">
+                          Aucun type n’est rattaché à ce service. Ajoutez-en un dans l’écran Types.
+                        </p>
+                      )}
+                    </div>
+                  </div>
 
-              <aside className="space-y-6">
-                <ol className="grid gap-4 sm:grid-cols-3">
-                  {[
-                    ["Importer", "Choisissez le service et le type, puis déposez le fichier Excel."],
-                    ["Vérifier", "Consultez les boîtes et leurs dossiers pour repérer les erreurs."],
-                    ["Imprimer", "Réglez le format de l’étiquette et lancez l’impression."],
-                  ].map(([titre, texte], i) => (
-                    <li key={titre} className="flex gap-3 sm:block">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary font-mono text-sm font-bold text-white sm:mb-3">{i + 1}</span>
-                      <div>
-                        <p className="font-bold text-primary">{titre}</p>
-                        <p className="mt-0.5 text-sm text-muted">{texte}</p>
+                  <FileUpload onFile={handleFile} loading={loading || uploading} />
+
+                  {/* Envoi en cours */}
+                  {isProgress && (
+                    <div role="status" className="flex items-center gap-3 rounded-md border border-border bg-surface p-4 text-sm text-primary">
+                      <IconSpinner />
+                      <p>Envoi, lecture et enregistrement du fichier en cours…</p>
+                    </div>
+                  )}
+
+                  {/* Erreur */}
+                  {error && !isProgress && (
+                    <div role="alert" className="rounded-md border border-danger/30 bg-danger/10 p-4">
+                      <div className="flex items-start gap-3 text-danger">
+                        <IconAlert />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold">Le fichier n’a pas pu être importé</p>
+                          <p className="mt-1 whitespace-pre-line text-sm">{error}</p>
+
+                          {validationErrors.length > 0 && (
+                            <div className="mt-3 rounded-md border border-danger/20 bg-white p-3">
+                              <ul className="space-y-1 font-mono text-xs text-danger">
+                                {visibleValidationErrors.map((rowError, index) => (
+                                  <li key={`${rowError.sheet}-${rowError.row}-${index}`}>
+                                    Feuille « {rowError.sheet} », ligne {rowError.row}
+                                  </li>
+                                ))}
+                              </ul>
+                              {validationErrorPages > 1 && (
+                                <div className="mt-3 flex items-center justify-between gap-3 border-t border-danger/15 pt-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => setValidationErrorPage((page) => Math.max(0, page - 1))}
+                                    disabled={validationErrorPage === 0}
+                                    className="min-h-9 rounded border border-danger/40 px-3 text-xs font-semibold text-danger disabled:cursor-not-allowed disabled:opacity-40"
+                                  >
+                                    Précédent
+                                  </button>
+                                  <span className="font-mono text-xs text-danger">
+                                    Page {validationErrorPage + 1} sur {validationErrorPages} — {validationErrors.length} lignes
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setValidationErrorPage((page) => Math.min(validationErrorPages - 1, page + 1))}
+                                    disabled={validationErrorPage >= validationErrorPages - 1}
+                                    className="min-h-9 rounded border border-danger/40 px-3 text-xs font-semibold text-danger disabled:cursor-not-allowed disabled:opacity-40"
+                                  >
+                                    Suivant
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {(error.includes("type") || error.includes("Pièce")) && (
+                            <div className="mt-3 rounded-md border border-danger/20 bg-white p-3 text-xs text-primary">
+                              <p>
+                                <strong>Astuce :</strong> vérifiez que le type de document dans votre fichier Excel correspond à celui sélectionné dans le menu déroulant.
+                              </p>
+                              <p className="mt-1 text-secondary">
+                                Exemple : « Pièce de caisse » → sélectionnez « Pièces de caisse ».
+                              </p>
+                            </div>
+                          )}
+                          {error.includes("agence") && (
+                            <div className="mt-3 rounded-md border border-danger/20 bg-white p-3 text-xs text-primary">
+                              <strong>Astuce :</strong> vérifiez que le nom de l’agence dans votre fichier Excel correspond à celui sélectionné dans le menu déroulant.
+                            </div>
+                          )}
+                          {error.includes("créer") && (
+                            <div className="mt-3 rounded-md border border-warning/30 bg-warning/10 p-3 text-xs text-warning">
+                              Le type que vous utilisez n’existe pas encore dans la base de données. Veuillez le créer d’abord dans la section « Types de documents ».
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </li>
-                  ))}
-                </ol>
+                    </div>
+                  )}
 
-                <div className="ui-card p-5">
-                  <h2 className="text-lg font-bold text-primary">Structure attendue du fichier</h2>
-                  <p className="mt-1 mb-4 text-sm text-muted">
-                    Une feuille par année est possible (par exemple 2021, 2022, 2023). La première ligne contient les en-têtes ci-dessous.
-                  </p>
-                  <div className="overflow-x-auto rounded border border-border">
-                    <table className="w-full min-w-[40rem] border-collapse text-sm">
-                      <thead>
-                        <tr className="bg-surface-muted text-left">
-                          {["N° de la Boite","Date de Production","Type de Document","Nom des caissiers","Nom de l'Agence","Année"].map((h) => (
-                            <th key={h} className="whitespace-nowrap border-b border-border px-3 py-2 font-medium text-primary">{h}</th>
+                  {/* Import réussi (affiché brièvement avant le passage à l'aperçu) */}
+                  {importStats && uploadSuccess && (
+                    <div
+                      role="status"
+                      className={`rounded-md border p-4 ${
+                        importStats.isReimport
+                          ? "border-warning/30 bg-warning/10 text-warning"
+                          : "border-success/30 bg-success/10 text-success"
+                      }`}
+                    >
+                      <p className="flex items-center gap-2 text-sm font-semibold">
+                        <IconCheck />
+                        <span>
+                          {importStats.message || `Stockage terminé : ${importStats.saved} boîte(s) sauvegardée(s)`}
+                          {importStats.doublons > 0 && (
+                            <span className="ml-2 font-normal">— {importStats.doublons} doublon(s) ignoré(s)</span>
+                          )}
+                        </span>
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-2 text-xs text-primary">
+                        <span className="rounded-full bg-white px-3 py-1">{importStats.agences} agence(s) trouvée(s)</span>
+                        {importStats.nouvellesAgences > 0 && (
+                          <span className="rounded-full bg-white px-3 py-1 text-accent">+{importStats.nouvellesAgences} nouvelle(s)</span>
+                        )}
+                        <span className="rounded-full bg-white px-3 py-1">{importStats.types} type(s) trouvé(s)</span>
+                        {importStats.nouveauxTypes > 0 && (
+                          <span className="rounded-full bg-white px-3 py-1 text-accent">+{importStats.nouveauxTypes} nouveau(x)</span>
+                        )}
+                        <span className="rounded-full bg-white px-3 py-1">{importStats.relations} relation(s) créée(s)</span>
+                      </div>
+                      {detectedFields.length > 0 && (
+                        <p className="mt-2 text-xs text-secondary">Champs détectés : {detectedFields.join(", ")}</p>
+                      )}
+                      {sheetNames.length > 0 && (
+                        <p className="mt-1 text-xs text-secondary">Feuilles : {sheetNames.join(", ")}</p>
+                      )}
+                    </div>
+                  )}
+                </section>
+
+                {/* Carte 2 : structure attendue du fichier */}
+                <section aria-labelledby="home-structure" className="flex flex-col gap-4 rounded-lg border border-border bg-white p-6 shadow-sm">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="max-w-2xl">
+                      <h2 id="home-structure" className="font-display text-xl font-semibold text-primary">
+                        Structure attendue du fichier
+                      </h2>
+                      <p className="mt-1 text-sm text-secondary">
+                        Une feuille par année est possible (par exemple 2021, 2022, 2023). La première ligne contient les en-têtes ci-dessous.
+                      </p>
+                    </div>
+                    <span className="rounded-full bg-surface-muted px-3 py-1 text-sm font-medium text-secondary">.xlsx ou .xls</span>
+                  </div>
+                  <div className="overflow-x-auto rounded-md border border-border">
+                    <table className="w-full min-w-[40rem] border-collapse text-left">
+                      <thead className="border-b border-border bg-surface">
+                        <tr>
+                          {COLONNES_ATTENDUES.map((h) => (
+                            <th key={h} scope="col" className="whitespace-nowrap px-4 py-3 text-sm font-semibold text-primary">{h}</th>
                           ))}
                         </tr>
                       </thead>
-                      <tbody className="font-mono text-sm">
-                        {[
-                          ["001/2023","08/08/2023","Pièces de caisse","Djénéba C.","DGEI","2023"],
-                          ["002/2023","09/08/2023","Pièces de caisse","Moussa D.","DGEI","2023"],
-                        ].map((row, r) => (
-                          <tr key={r} className="odd:bg-white even:bg-surface">
+                      <tbody className="divide-y divide-border bg-white">
+                        {EXEMPLE_LIGNES.map((row, r) => (
+                          <tr key={r} className="even:bg-surface/50">
                             {row.map((c, i) => (
-                              <td key={i} className="whitespace-nowrap border-t border-border px-3 py-2 text-muted">{c}</td>
+                              <td key={i} className="whitespace-nowrap px-4 py-3.5 font-mono text-sm text-primary">{c}</td>
                             ))}
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
+                </section>
+              </div>
+
+              {/* ─── Aide et modèle d'étiquette ─── */}
+              <aside aria-label="Aide et modèle d’étiquette" className="flex flex-col gap-5 rounded-lg border border-border bg-white p-6 shadow-sm xl:col-span-4">
+                <div className="flex items-center justify-between border-b border-border pb-4">
+                  <h2 className="font-display text-xl font-semibold text-primary">Comment ça se passe</h2>
+                  <IconInfo className="text-secondary" />
                 </div>
+
+                <ol className="flex flex-col gap-4">
+                  {ETAPES_AIDE.map(([titre, texte], i) => (
+                    <li key={titre} className="flex gap-3">
+                      <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${i === 0 ? "bg-accent text-white" : "bg-surface-muted text-secondary"}`}>
+                        {i + 1}
+                      </span>
+                      <div>
+                        <p className="font-semibold text-primary">{titre}</p>
+                        <p className="mt-0.5 text-sm text-secondary">{texte}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+
+                {selectedTypeId && (
+                  <div
+                    role="status"
+                    className={`flex items-start gap-3 rounded-md p-4 text-sm ${
+                      modeleEtiquette.existe && modeleEtiquette.locked
+                        ? "bg-warning/10 text-warning"
+                        : "bg-surface text-primary"
+                    }`}
+                  >
+                    {modeleEtiquette.existe && modeleEtiquette.locked ? <IconLock /> : <IconInfo />}
+                    <div className="flex flex-col gap-1">
+                      {modeleEtiquette.existe && modeleEtiquette.locked ? (
+                        <>
+                          <p className="font-semibold">Modèle d’étiquette fixé</p>
+                          <p>Le modèle de ce type sera appliqué automatiquement. Seul un administrateur peut le modifier.</p>
+                        </>
+                      ) : modeleEtiquette.existe ? (
+                        <>
+                          <p className="font-semibold">Modèle enregistré pour ce type</p>
+                          <p>Il sera appliqué à l’import. Vous pourrez l’ajuster ensuite dans les réglages.</p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="font-semibold">Aucun modèle enregistré</p>
+                          <p>Les réglages par défaut seront utilisés pour ce type de document.</p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
               </aside>
             </div>
           </div>

@@ -9,7 +9,8 @@ import BoxDetailsTable from "./BoxDetailsTable";
 import { LabelRecord, LabelSize, LabelValue } from "../types";
 import { useSettings } from "../contexts/SettingsContext";
 import formatProductionDates from "../utils/formatProductionDates";
-import { QR_BYTE_LIMIT, splitQrContent } from "../utils/qrParts";
+import { splitQrContent } from "../utils/qrParts";
+import { buildQrText } from "../utils/qrContent";
 import { mergeClientFields, isClientNameField, isClientNumberField, DisplayLine } from "../utils/clientPairs";
 import { joinLabelFieldRange } from "../utils/labelFieldRange";
 
@@ -63,6 +64,7 @@ const LabelCard: React.FC<Props> = ({
     boxPrefix,
     fieldRange,
     qrStatistics,
+    clientListLayout = 'inline',
   } = useSettings();
   // Police par défaut plus lisible (DM Sans, déjà chargée dans index.css) ;
   // une autre police choisie dans les réglages reste respectée.
@@ -271,92 +273,33 @@ const qrContent = useMemo(() => {
     };
   }
 
-  // Rechercher automatiquement la colonne Nature.
-  const natureField =
-    metaFields.find(
-      (field) =>
-        normalizeText(field.name).includes("nature") ||
-        normalizeText(field.label).includes("nature")
-    ) ||
-    allFields
-      .filter((field) => normalizeText(field).includes("nature"))
-      .map((field) => ({ name: field, label: field }))[0];
+  // Contenu paramétrable (réglages « Contenu du QR code »).
+  const built = buildQrText(rows, boxNumber, qrStatistics, metaFields, allFields);
+  if (built.error) return { batches: [], parts: [], error: built.error };
 
-  if (!natureField) {
-    return {
-      batches: [],
-      parts: [],
-      error: "La colonne Nature des dossiers est introuvable.",
-    };
-  }
+  // Si le détail est long, il est réparti sur plusieurs QR (lus dans l'ordre).
+  const split = splitQrContent(built.text, boxNumber);
 
-  // Compter les dossiers pour chaque nature.
-  const counts = new Map<string, number>();
-
-  rows.forEach((row) => {
-    let rawValue =
-      row[natureField.name] ??
-      row[natureField.label];
-
-    // Recherche complémentaire si le nom exact du champ diffère.
-    if (rawValue === undefined || rawValue === null) {
-      const matchingEntry = Object.entries(row).find(
-        ([key]) =>
-          normalizeText(key) === normalizeText(natureField.name) ||
-          normalizeText(key) === normalizeText(natureField.label)
-      );
-
-      rawValue = matchingEntry?.[1];
-    }
-
-    const nature = String(rawValue ?? "").trim() || "Non renseignée";
-
-    counts.set(nature, (counts.get(nature) || 0) + 1);
-  });
-
-  // Construire un QR court et facile à scanner.
-  const natureLines = [...counts.entries()]
-    .sort(([a], [b]) =>
-      a.localeCompare(b, "fr", { numeric: true })
-    )
-    .map(
-      ([nature, count]) =>
-        `• ${nature} : ${count} dossier${count > 1 ? "s" : ""}`
-    );
-
-  const content = [
-    `BOÎTE : ${boxNumber}`,
-    "",
-    `NOMBRE TOTAL DE DOSSIERS : ${rows.length}`,
-    "",
-    "RÉPARTITION PAR NATURE",
-    "",
-    ...natureLines,
-  ].join("\n");
-
-  const split = splitQrContent(content, boxNumber);
-
-  if (split.error || split.parts.length !== 1) {
+  if (split.error || !split.parts.length) {
     return {
       batches: [],
       parts: [],
       error:
-        "Le résumé dépasse la capacité d'un QR code. Vérifiez les valeurs de la colonne Nature.",
+        split.error ||
+        "Le contenu dépasse la capacité des QR codes. Réduisez le nombre de colonnes affichées pour chaque dossier.",
     };
   }
 
   return {
-    batches: [
-      {
-        record,
-        dossierCount: rows.length,
-        value: split.parts[0],
-      },
-    ],
+    batches: split.parts.map((value) => ({
+      record,
+      dossierCount: rows.length,
+      value,
+    })),
     parts: split.parts,
     error: undefined,
   };
-}, [record, allFields, boxNumber, metaFields]);
+}, [record, allFields, boxNumber, metaFields, qrStatistics]);
 
 
 
@@ -391,6 +334,15 @@ const qrContent = useMemo(() => {
 
   const valueItalicClass = fontStyle.valueItalic ? "italic" : "";
 
+  // ─── Libellés (« Type de document », « Nom Client »…) : réglables ───
+  const labelStyle: React.CSSProperties = {
+    fontFamily,
+    fontSize: `${fontSize.labelSize || 14}px`,
+    fontWeight: fontStyle.labelWeight === "semibold" ? 600 : fontStyle.labelWeight === "normal" ? 400 : 700,
+    fontStyle: fontStyle.labelItalic ? "italic" : "normal",
+    lineHeight: 1.25,
+  };
+
   // ─── Couleurs ─────────────────────────────────────────────
   const labelColors = [
     { bg: "bg-blue-50", border: "border-blue-200" },
@@ -418,6 +370,8 @@ const qrContent = useMemo(() => {
     renderedQrSize,
     showQr,
     fontFamily,
+    clientListLayout,
+    fontSize.labelSize,
   ].join("#");
 
   useLayoutEffect(() => {
@@ -541,10 +495,7 @@ const qrContent = useMemo(() => {
       <div
         key={index}
         className="font-mono p-1.5 rounded bg-white/50 hover:bg-white/80 transition-colors"      >
-        <div
-          className="text-sm font-bold text-gray-700 mb-1"
-          style={{ fontFamily }}
-        >
+        <div className="label-field-name text-gray-700 mb-1" style={labelStyle}>
           {displayLabel}
         </div>
 
@@ -569,21 +520,63 @@ const qrContent = useMemo(() => {
   }
 
   // Affichage des champs normaux
+  // « Type de document » : une seule mention (sans doublon singulier/pluriel) et en plus petit.
+  const isTypeDocument = isTypeDocumentField(name);
+  const shownValue = isTypeDocument ? dedupeVariants(String(value)) : value;
+  // Liste de noms clients : chaque nom reste entier et bien séparé des autres.
+  const nameList = !multiline && isNameListField(name) ? splitNameList(String(value)) : [];
   return (
     <div
       key={index}
       className="font-mono p-1.5 rounded bg-white/50 hover:bg-white/80 transition-colors"
     >
       {displayLabel && (
-        <div
-          className="text-sm font-bold text-gray-700 mb-1"
-          style={{ fontFamily }}
-        >
+        <div className="label-field-name text-gray-700 mb-1" style={labelStyle}>
           {displayLabel}
         </div>
       )}
 
-      {multiline && groups ? (
+      {nameList.length > 1 ? (
+        <div
+          className={`label-name-list text-primary ${valueWeightClass} ${valueItalicClass}`}
+          style={{
+            fontSize: `calc(${valueSize} * 0.85 * var(--fit, 1))`,
+            fontFamily,
+            lineHeight: 1.3,
+            display: "flex",
+            flexDirection: clientListLayout === "lines" ? "column" : "row",
+            flexWrap: "wrap",
+            justifyContent: "center",
+            alignItems: "center",
+            rowGap: clientListLayout === "lines" ? "0.25em" : "0.35em",
+            columnGap: "0.35em",
+            width: "100%",
+          }}
+        >
+          {nameList.map((item, itemIndex) => (
+            <span
+              key={itemIndex}
+              className="label-name-item"
+              style={
+                clientListLayout === "inline"
+                  ? {
+                      // Une pastille par nom : les noms ne se mélangent plus.
+                      display: "inline-block",
+                      padding: "0.08em 0.45em",
+                      border: "1px solid rgba(0, 0, 0, 0.28)",
+                      borderRadius: "0.3em",
+                      background: "rgba(255, 255, 255, 0.7)",
+                      whiteSpace: item.length > 28 ? "normal" : "nowrap",
+                      wordBreak: "break-word",
+                    }
+                  : { display: "block", wordBreak: "break-word" }
+              }
+            >
+              {item}
+            </span>
+          ))}
+        </div>
+      ) : multiline && groups ? (
         // Un bloc par enregistrement : N° compte (gras), N° client, Nom client.
         // Même police et même taille pour toutes les lignes.
         groups.map((lines, groupIndex) => (
@@ -635,14 +628,16 @@ const qrContent = useMemo(() => {
         <span
           className={`text-primary ${valueWeightClass} ${valueItalicClass}`}
           style={{
-            fontSize: multiline ? `calc(${pairSizePx}px * var(--fit, 1))` : valueSize,
+            fontSize: multiline
+              ? `calc(${pairSizePx}px * var(--fit, 1))`
+              : isTypeDocument ? `${fontSize.valueSize}px` : valueSize,
             fontFamily,
             whiteSpace: multiline ? "pre-line" : "normal",
             wordBreak: "break-word",
             lineHeight: "1.4",
           }}
         >
-          {value || "—"}
+          {shownValue || "—"}
         </span>
       )}
     </div>
@@ -763,6 +758,18 @@ const qrContent = useMemo(() => {
 };
 
 // ─── Fonctions utilitaires ────────────────────────────────
+/** Champ contenant des noms (ex. « Nom Client », « Client », « Raison sociale »). */
+function isNameListField(name: string): boolean {
+  const key = normalizeText(name).replace(/[^a-z]/g, "");
+  if (isClientNumberField(name)) return false;
+  return isClientNameField(name) || key === "client" || key === "clients" || key.includes("raisonsociale") || key.includes("nomentreprise");
+}
+
+/** « A, B, C » → ["A", "B", "C"] (sans doublons ni éléments vides). */
+function splitNameList(value: string): string[] {
+  return Array.from(new Set(value.split(/\s*[,;]\s+|\s*;\s*|\n+/).map((item) => item.trim()).filter(Boolean)));
+}
+
 function formatValue(value: LabelValue): string {
   if (Array.isArray(value)) {
     return value.filter((v) => v && v.toString().trim()).join(", ");
@@ -790,6 +797,26 @@ function formatValue(value: LabelValue): string {
 
   if (typeof value === "number") return value.toString();
   return String(value);
+}
+
+const isTypeDocumentField = (name: string): boolean =>
+  /^type(de)?documents?$/.test(normalizeText(name).replace(/[^a-z]/g, ""));
+
+// « Dossier de crédit, Dossiers de crédit » -> « Dossier de crédit » :
+// les variantes qui ne diffèrent que par la casse, les accents, les espaces ou le pluriel
+// sont regroupées ; on garde la plus courte (le singulier).
+function dedupeVariants(value: string): string {
+  const parts = value.split(/\s*[,;]\s*/).map((part) => part.trim()).filter(Boolean);
+  if (parts.length < 2) return value;
+  const keyOf = (text: string) =>
+    normalizeText(text).replace(/\s+/g, " ").split(" ").map((word) => (word.length > 3 ? word.replace(/s$/, "") : word)).join(" ");
+  const kept = new Map<string, string>();
+  for (const part of parts) {
+    const key = keyOf(part);
+    const current = kept.get(key);
+    if (current === undefined || part.length < current.length) kept.set(key, part);
+  }
+  return Array.from(kept.values()).join(", ");
 }
 
 function normalizeText(value: string): string {

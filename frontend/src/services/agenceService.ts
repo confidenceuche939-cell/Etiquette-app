@@ -14,6 +14,7 @@ export const CATEGORIES_SERVICE: { value: CategorieService; label: string }[] = 
 export interface Agence {
   id: number;
   nom: string;
+  libelle?: string | null;
   code: string;
   categorie?: CategorieService;
   active: boolean;
@@ -94,10 +95,11 @@ export const createAgence = async (
   nom: string,
   code: string,
   categorie: CategorieService = 'agence',
+  libelle: string = '',
 ): Promise<Agence> => {
   const response = await api.post<{ success: boolean; data: Agence; message: string }>(
     '/agences',
-    { nom, code, categorie }
+    { nom, code, categorie, libelle }
   );
   return response.data.data;
 };

@@ -26,9 +26,9 @@ test('pairs one label with multiple values from the same source row', () => {
     pairingLabelField: 'Nature',
     pairingValueFields: ['Montant', 'Date', 'Compte'],
   });
-  expect(paired).toContain('Nature : Montant, Date, Compte');
-  expect(paired).toContain('• Caution de démarrage\n  - Montant : 2 674 212\n  - Date : 24/01/2019\n  - Compte : 400003000820');
-  expect(paired).toContain('• Caution de bonne exécution\n  - Montant : 11 242 063');
+  expect(paired.startsWith('INFORMATIONS DES DOSSIERS')).toBe(true);
+  expect(paired).toContain('• Nature : Caution de démarrage\n  - Montant : 2 674 212\n  - Date : 24/01/2019\n  - Compte : 400003000820');
+  expect(paired).toContain('• Nature : Caution de bonne exécution\n  - Montant : 11 242 063');
 });
 test('globally hidden columns are removed from pairing and statistics', () => {
   const box = record([{ Nature: 'Caution', Montant: '2674212', Date: '24/01/2019' }]);
@@ -39,7 +39,7 @@ test('globally hidden columns are removed from pairing and statistics', () => {
     pairingLabelField: 'Nature',
     pairingValueFields: ['Montant', 'Date'],
   };
-  expect(pairingText(box, hidden)).toContain('Nature : Date');
+  expect(pairingText(box, hidden)).toContain('• Nature : Caution\n  - Date : 24/01/2019');
   expect(pairingText(box, hidden)).not.toContain('Montant');
   expect(statisticsText(box, hidden)).not.toContain('Année');
 });

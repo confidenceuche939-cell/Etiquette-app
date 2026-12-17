@@ -15,7 +15,12 @@ router.post('/dossiers/conservation/import',requireAdmin,run(async req => { awai
 router.post('/dossiers/controle',run(async req => { await labels.ensureSchema(); const body = req.body || {}; return dossiers.controleDossiers({ references:body.references, agenceId:id(body.agence_id), typeId:body.type_document_id ? id(body.type_document_id) : null }); }));
 router.patch('/dossiers/:id',run(async req => { await labels.ensureSchema(); return dossiers.updateConservation(id(req.params.id), req.body || {}, actorOf(req)); }));
 router.get('/dossiers/journal',run(async req => { await labels.ensureSchema(); return dossiers.listJournal({ agenceId:req.query.agence_id ? id(req.query.agence_id) : null, q:req.query.q, limit:req.query.limit, offset:req.query.offset }); }));
-router.get('/dossiers',run(async req => { await labels.ensureSchema(); return dossiers.searchDossiers({ agenceId:id(req.query.agence_id), typeId:req.query.type_document_id ? id(req.query.type_document_id) : null, numeroBoite:req.query.numero_boite, q:req.query.q, limit:req.query.limit, offset:req.query.offset }); }));
+router.get('/dossiers/annees',run(req => labels.listAnnees(id(req.query.agence_id), req.query.type_document_id ? id(req.query.type_document_id) : null)));
+router.put('/dossiers/:id',run(req => labels.updateDossier(id(req.params.id), req.body || {}, actorOf(req))));
+router.get('/prochain-numero',run(req => labels.suggestNumber(id(req.query.agence_id), id(req.query.type_document_id), req.query.annee)));
+router.post('/boites',run(req => labels.createBoite({ agenceId:id(req.body?.agence_id), typeId:id(req.body?.type_document_id), annee:req.body?.annee, numero:req.body?.numero_boite })));
+router.post('/:id/dossiers',run(req => labels.addDossier(id(req.params.id), req.body?.row)));
+router.get('/dossiers',run(async req => { await labels.ensureSchema(); return dossiers.searchDossiers({ agenceId:id(req.query.agence_id), typeId:req.query.type_document_id ? id(req.query.type_document_id) : null, numeroBoite:req.query.numero_boite, annee:req.query.annee, q:req.query.q, limit:req.query.limit, offset:req.query.offset }); }));
 router.get('/:id',run(req => labels.getLabel(id(req.params.id))));
 router.put('/:id',run(req => labels.updateLabel(id(req.params.id), req.body)));
 module.exports = router;
